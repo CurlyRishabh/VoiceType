@@ -319,7 +319,9 @@ private final class Pipe {
         queue.async {
             guard !self.sealed else { return }
             if let start = self.startHostTime, let host = hostTime {
-                let expected = host > start ? ChannelAligner.position(nanosSinceStart: AudioConvertHostTimeToNanos(host - start)) : 0
+                // Never later than now: a buffer can't have been captured in the future.
+                let stamp = min(host, AudioGetCurrentHostTime())
+                let expected = stamp > start ? ChannelAligner.position(nanosSinceStart: AudioConvertHostTimeToNanos(stamp - start)) : 0
                 let gap = self.aligner.gap(written: self.position, expected: expected, exact: first)
                 if gap > 0 { self.padSilence(gap) }
             }

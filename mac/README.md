@@ -48,7 +48,7 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
 | **⇧⌥ Space** | Also hands-free: press once to start, again to finish. Needs no permission. Pressed while holding fn, it keeps the recording going after you let go. Turn it off in Settings → Dictation. |
 | **esc** (or ✕) | Cancels; nothing is typed. |
 | **fn + another key** | Works as normal (fn+arrows, F-keys); dictation ignores it. |
-| **⌃⌥R** | Starts or stops a [meeting recording](#meeting-transcription). Needs no permission. Turn it off in Settings → Meetings. |
+| **⌃⌥R** | Starts or stops a [meeting recording](#meeting-transcription). Off by default (other apps use ⌃⌥R, e.g. Run… in JetBrains IDEs): turn it on in Settings → Meetings. |
 
 * The **flow bar** at the bottom of the screen appears only while you dictate: level bars while you
   talk, a timer with ✕ and ■ in hands-free mode, "Typing…", or a one-line notice with a **Fix**
@@ -84,8 +84,8 @@ VoiceType can also record a meeting (Zoom, Meet, Teams, Slack huddles: any app) 
 on the Mac, with no bot joining the call and nothing uploaded. It is a transcript only: paste it
 into Claude or Codex for a summary (**Copy for AI** adds the instructions).
 
-**Start / stop:** **⌃⌥R** from any app, the menu bar (*Start meeting recording*), or the
-**Meetings** tab's *Start recording*. While it records, the flow bar shows a pulsing red dot, the
+**Start / stop:** the menu bar (*Start meeting recording*), the **Meetings** tab's *Start
+recording*, the call card, or **⌃⌥R** from any app once it is on in Settings → Meetings. While it records, the flow bar shows a pulsing red dot, the
 time, a two-tone level meter (white = you, teal = the others) and a ■ button; hover it for the
 title and word count. Dictation keeps working during a meeting; the bar returns to the meeting
 afterwards.

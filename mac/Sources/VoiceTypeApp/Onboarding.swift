@@ -212,7 +212,7 @@ struct OnboardingView: View {
     private var systemAudio: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Recording meetings? (optional)", systemImage: "record.circle").font(.system(size: 13, weight: .semibold))
-            Text("To transcribe the other people on a call, VoiceType also records the sound of other apps. macOS asks for System Audio Recording the first time you record a meeting (\(KeyMonitor.meetingShortcutTitle)); it is listed under Screen & System Audio Recording.")
+            Text("To transcribe the other people on a call, VoiceType also records the sound of other apps. macOS asks for System Audio Recording the first time you record a meeting (menu bar › Start meeting recording); it is listed under Screen & System Audio Recording.")
                 .font(.system(size: 12)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text(SystemAudioPermission.statusText).font(.system(size: 12))

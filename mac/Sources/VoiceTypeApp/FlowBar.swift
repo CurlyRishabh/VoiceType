@@ -333,7 +333,7 @@ struct FlowBarView: View {
                     RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 9, height: 9)
                         .frame(width: 26, height: 26).background(Circle().fill(red))
                 }
-                .buttonStyle(.plain).help("Stop recording the meeting (⌃⌥R)").accessibilityLabel("Stop recording the meeting")
+                .buttonStyle(.plain).help(KeyMonitor.meetingShortcutOn ? "Stop recording the meeting (\(KeyMonitor.meetingShortcutTitle))" : "Stop recording the meeting").accessibilityLabel("Stop recording the meeting")
             }
         }
         .padding(.trailing, m.wrappingUp ? 0 : -8)

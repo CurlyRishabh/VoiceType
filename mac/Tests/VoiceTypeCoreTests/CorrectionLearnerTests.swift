@@ -86,6 +86,38 @@ import Testing
         #expect(learn(joined!, "send this to Sasi and copy Rishabh") == ["Rishab→Rishabh"])
         #expect(CorrectionLearner.joinDictations(before: "Hi. ", newBefore: "Hello. send", typed: "x") == nil)
     }
+    @Test func realWordNotTurnedIntoName() {
+        // An entry rewrites every later "her", "the", "see": a fix of a real word is never learned.
+        let vocabulary = Self.vocabulary.union(["her", "see", "this", "send", "ask", "will"])
+        let learn: (String, String) -> [String] = { typed, now in
+            CorrectionLearner.corrections(typed: typed, before: "", after: "", now: now, isWord: { vocabulary.contains($0) }).map(\.to)
+        }
+        #expect(learn("ask her to send it", "ask Hersh to send it").isEmpty)
+        #expect(learn("the will see this", "Thej will Seema Thisha").isEmpty)
+        #expect(learn("send it to the ask", "send it to Theask").isEmpty) // real words joined into a name
+        #expect(learn("ask Rishab to send it", "ask Rishabh to send it") == ["Rishabh"]) // not a real word: learned
+    }
+    @Test func allCapitalsNotLearnedForRealWords() {
+        let vocabulary = Self.vocabulary.union(["am", "us", "very"])
+        let learn: (String, String) -> [String] = { typed, now in
+            CorrectionLearner.corrections(typed: typed, before: "", after: "", now: now, isWord: { vocabulary.contains($0) }).map(\.to)
+        }
+        #expect(learn("meet at 10 am", "meet at 10 AM").isEmpty)
+        #expect(learn("tell us", "tell US").isEmpty)
+        #expect(learn("deploy on aws", "deploy on AWS") == ["AWS"]) // not a word in lower case: a name
+        #expect(learn("buy an iphone", "buy an iPhone") == ["iPhone"])
+    }
+    @Test func joiningRealWordsNotLearned() {
+        let vocabulary = Self.vocabulary.union(["may", "be", "maybe", "every", "one", "everyone", "you", "tube", "youtube", "fine"])
+        let learn: (String, String) -> [String] = { typed, now in
+            CorrectionLearner.corrections(typed: typed, before: "", after: "", now: now, isWord: { vocabulary.contains($0) }).map(\.to)
+        }
+        #expect(learn("it may be fine", "it maybe fine").isEmpty)
+        #expect(learn("thanks every one", "thanks everyone").isEmpty)
+        #expect(learn("it maybe fine", "it may be fine").isEmpty) // split
+        #expect(learn("watch it on you tube", "watch it on YouTube") == ["YouTube"]) // a product name
+        #expect(learn("push it to get hub", "push it to GitHub") == ["GitHub"])
+    }
     @Test func nameRespelling() { #expect(learn("Thanks Rishab for the fix.", "Thanks Rishabh for the fix.") == ["Rishab→Rishabh"]) }
     @Test func splitWordJoined() { #expect(learn("Push it to get hub today.", "Push it to GitHub today.") == ["get hub→GitHub"]) }
     @Test func capitalsOnly() { #expect(learn("We use kubernetes here.", "We use Kubernetes here.") == ["kubernetes→Kubernetes"]) }

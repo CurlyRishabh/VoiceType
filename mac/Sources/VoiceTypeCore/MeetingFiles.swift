@@ -235,6 +235,14 @@ public enum MeetingFiles {
         return t.isEmpty ? "Meeting" : t
     }
 
+    /// Whether a folder called `folder` already suits a meeting named `name`: it is `name`, or a
+    /// numbered duplicate of it ("name 2"). Not a longer title that starts the same ("name sync").
+    public static func folderFits(_ folder: String, name: String) -> Bool {
+        guard folder.hasPrefix(name) else { return false }
+        let rest = folder.dropFirst(name.count)
+        return rest.isEmpty || (rest.count > 1 && rest.first == " " && rest.dropFirst().allSatisfy(\.isASCII) && rest.dropFirst().allSatisfy(\.isNumber))
+    }
+
     /// `root/name`, or `root/name 2`, `name 3`… if taken.
     public static func uniqueFolder(in root: URL, name: String) -> URL {
         let fm = FileManager.default

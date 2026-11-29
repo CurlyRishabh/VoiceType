@@ -29,6 +29,13 @@ final class SpeechHost {
     var isRecording: () -> Bool = { false }
     /// A meeting is recording: keep the model (no idle release, no release on a memory *warning*).
     private var held = false
+    /// While held: the meeting's model, kept loaded while a dictation uses another engine (Moonshine
+    /// for English), so neither has to load again each time. Never a second copy of the same model.
+    private var spare: (engine: SpeechRecognizing, spec: EngineSpec)?
+    /// The app is quitting: the model was freed and none may load again (whisper.cpp's Metal backend
+    /// aborts the exit if one is still loaded). Jobs still queued are dropped without an answer, so a
+    /// meeting being finished stays "transcribing" on disk and the next launch transcribes it.
+    private var closing = false
 
     init(modelsRoot: URL) {
         self.modelsRoot = modelsRoot
@@ -46,7 +53,10 @@ final class SpeechHost {
     }
 
     func warmUp(_ spec: EngineSpec) {
-        queue.async { do { _ = try self.ensureLoaded(spec) } catch { NSLog("VoiceType warm-up: \(error.localizedDescription)") } }
+        queue.async {
+            guard !self.closing else { return }
+            do { _ = try self.ensureLoaded(spec) } catch { NSLog("VoiceType warm-up: \(error.localizedDescription)") }
+        }
     }
 
     /// `audioMillis` is the real recording length (chunks may be silence-padded for Whisper).
@@ -54,6 +64,7 @@ final class SpeechHost {
     func transcribe(_ spec: EngineSpec, chunks: [[Float]], audioMillis: Int, prompt: String? = nil,
                     completion: @escaping (Result<Transcript, Error>) -> Void) {
         queue.async {
+            guard !self.closing else { return }
             if chunks.isEmpty { // barrier: runs after every job queued before it
                 completion(.success(Transcript(text: "", audioMillis: 0, decodeMillis: 0, loadMillis: 0, spec: spec)))
                 return
@@ -93,6 +104,7 @@ final class SpeechHost {
     func transcribeTimed(_ spec: EngineSpec, samples: [Float], prompt: String?,
                          completion: @escaping (Result<TimedChunk, Error>) -> Void) {
         queue.async {
+            guard !self.closing else { return }
             do {
                 let load = try self.ensureLoaded(spec)
                 let start = DispatchTime.now()
@@ -110,23 +122,46 @@ final class SpeechHost {
 
     func release() { queue.async { self.releaseNow() } }
 
-    /// Frees the model before the process exits (whisper.cpp's Metal backend aborts if one is still loaded).
-    func releaseAndWait() { queue.sync { self.releaseNow() } }
+    /// Frees the model before the process exits (whisper.cpp's Metal backend aborts if one is still
+    /// loaded). Jobs still queued (a re-transcribe, a recovery) then don't load it again.
+    func releaseAndWait() { queue.sync { self.closing = true; self.releaseNow() } }
 
     /// Keep the model loaded while a meeting records (see `held`).
-    func hold(_ on: Bool) { queue.async { self.held = on; if !on { self.scheduleIdleRelease() } } }
+    func hold(_ on: Bool) {
+        queue.async {
+            self.held = on
+            if !on { self.spare = nil; self.scheduleIdleRelease() }
+        }
+    }
 
-    /// The loaded model can serve `spec` without a reload: same engine and threads, and the same
-    /// language unless the engine takes the language per call.
-    private func serves(_ spec: EngineSpec) -> Bool {
-        guard let engine, let loaded = loadedSpec else { return false }
+    /// `engine` can serve `spec` without a reload: same engine and threads, and the same language
+    /// unless the engine takes the language per call.
+    private static func serves(_ engine: SpeechRecognizing?, _ loaded: EngineSpec?, _ spec: EngineSpec) -> Bool {
+        guard let engine, let loaded else { return false }
         return loaded.kind == spec.kind && loaded.threads == spec.threads && (engine.languagePerCall || loaded.language == spec.language)
     }
 
     private func ensureLoaded(_ spec: EngineSpec) throws -> Int {
         idleItem?.cancel()
-        if serves(spec) { scheduleIdleRelease(); return 0 }
-        releaseNow()
+        if Self.serves(engine, loadedSpec, spec) { scheduleIdleRelease(); return 0 }
+        // During a meeting: the other engine may still be loaded from the last switch.
+        if held, let s = spare, Self.serves(s.engine, s.spec, spec) {
+            spare = engine.flatMap { e in loadedSpec.map { (e, $0) } }
+            engine = s.engine
+            loadedSpec = s.spec
+            loadedName = s.engine.name
+            scheduleIdleRelease()
+            return 0
+        }
+        // Another engine (not the same model in another language): the meeting's stays loaded.
+        if held, let e = engine, let loaded = loadedSpec, loaded.kind != spec.kind {
+            spare = (e, loaded) // an older spare goes
+        } else if engine != nil {
+            NSLog("VoiceType: released speech model")
+        }
+        engine = nil
+        loadedSpec = nil
+        loadedName = nil
         let start = DispatchTime.now()
         let loaded = try Recognizers.make(spec, modelsRoot: modelsRoot)
         engine = loaded
@@ -151,8 +186,9 @@ final class SpeechHost {
     private func releaseNow() {
         idleItem?.cancel()
         idleItem = nil
-        if engine != nil { NSLog("VoiceType: released speech model") }
+        if engine != nil || spare != nil { NSLog("VoiceType: released speech model") }
         engine = nil
+        spare = nil
         loadedSpec = nil
         loadedName = nil
     }

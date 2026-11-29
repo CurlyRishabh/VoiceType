@@ -165,6 +165,12 @@ final class DeviceCapture {
     private var startedLayout: [UInt32] = []
     private var watches: [AudioDevices.Watch] = []
     private var firstPending = true // IO thread only, once started
+    /// The device's rate or layout changed since it started (or it is gone): its buffers no longer
+    /// match the converter, and would play at the wrong speed and shift the timeline. They are
+    /// dropped until the capture is replaced (it stays stale even if the rate changes back); the
+    /// new one's first buffer fills the gap with silence.
+    private let stale = Atomic<Bool>(false)
+    var isStale: Bool { stale.load(ordering: .relaxed) }
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)!
 
     init(device: AudioObjectID, channels: Channels, clock: AudioClock, label: String, control: DispatchQueue) {
@@ -202,7 +208,14 @@ final class DeviceCapture {
             sourceFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
             converter = sourceFormat.flatMap { AVAudioConverter(from: $0, to: target) }
         }
-        let changed: () -> Void = { [weak self] in self?.onFormatChange?() }
+        let changed: () -> Void = { [weak self] in
+            guard let self else { return }
+            if !self.isStale, let reason = self.changeReason {
+                NSLog("VoiceType meeting: %@ dropping audio until it reopens (%@)", self.work.label, reason)
+                self.stale.store(true, ordering: .relaxed)
+            }
+            self.onFormatChange?()
+        }
         watches = [
             AudioDevices.Watch(device, kAudioDevicePropertyNominalSampleRate, queue: control, changed),
             AudioDevices.Watch(device, kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeInput, queue: control, changed),
@@ -238,6 +251,7 @@ final class DeviceCapture {
 
     /// IO thread: pick the buffers, copy them, and leave.
     private func copyOut(_ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>) {
+        guard !stale.load(ordering: .relaxed) else { return }
         let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard list.count > 0 else { return }
         let range: Range<Int>
@@ -387,6 +401,8 @@ class ChannelCapture {
     func didStart() {}
     /// Why the current capture no longer matches the system's device or format, or nil.
     var staleReason: String? { nil }
+    /// The current capture is dropping its audio (see `DeviceCapture.isStale`).
+    var dropping: Bool { false }
     var deviceName: String { "" }
 
     /// A device or format notification (`force` false), or a retry / watchdog nudge (true).
@@ -402,8 +418,18 @@ class ChannelCapture {
         let now = ProcessInfo.processInfo.systemUptime
         if !force {
             recentUnforced.removeAll { now - $0 > Self.capWindow }
-            let wait = now - lastAttempt < Self.settle ? Self.settle - (now - lastAttempt)
-                : recentUnforced.count >= Self.maxUnforced ? Self.capWindow - (now - recentUnforced[0]) : 0
+            let sinceLast = now - lastAttempt
+            let wait: TimeInterval
+            if sinceLast < Self.settle {
+                wait = Self.settle - sinceLast
+            } else if recentUnforced.count >= Self.maxUnforced {
+                // A capture dropping its audio backs off (4, 8, 16, 30 s) rather than waiting out the
+                // whole cap: the channel is silent meanwhile.
+                let backoff = min(30, Self.settle * pow(2, Double(recentUnforced.count - Self.maxUnforced + 1)))
+                wait = dropping ? max(0, backoff - sinceLast) : Self.capWindow - (now - recentUnforced[0])
+            } else {
+                wait = 0
+            }
             if wait > 0 {
                 guard recheck == nil else { return }
                 if recentUnforced.count >= Self.maxUnforced {
@@ -488,8 +514,10 @@ final class MicCapture: ChannelCapture {
         if let now = AudioDevices.defaultInput, now != c.device {
             return "default input \(AudioDevices.name(c.device) ?? "\(c.device)") → \(AudioDevices.name(now) ?? "\(now)")"
         }
-        return c.changeReason
+        return c.changeReason ?? (c.isStale ? "its format changed" : nil)
     }
+
+    override var dropping: Bool { capture?.isStale ?? false }
 
     override var deviceName: String { capture.flatMap { AudioDevices.name($0.device) } ?? "the microphone" }
 }
@@ -608,8 +636,10 @@ final class SystemAudioCapture: ChannelCapture {
         if current.outputUID != nil, let was = current.outputRate, let now = AudioDevices.defaultOutput.flatMap(AudioDevices.sampleRate), now != was {
             return "output sample rate \(Int(was)) → \(Int(now)) Hz"
         }
-        return c.changeReason
+        return c.changeReason ?? (c.isStale ? "its format changed" : nil)
     }
+
+    override var dropping: Bool { current.capture?.isStale ?? false }
 
     override var deviceName: String { "other apps’ sound" }
 }

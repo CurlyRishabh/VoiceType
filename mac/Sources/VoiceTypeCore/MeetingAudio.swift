@@ -151,9 +151,12 @@ public final class WavReader {
 /// is never dropped.
 public struct ChannelAligner: Sendable {
     public let tolerance: Int
-    /// A gap longer than this is a bad timestamp, not a pause in the audio (the meeting stops on
-    /// sleep, and device switches take seconds).
+    /// A gap longer than this in a running capture is a bad timestamp, not a pause in the audio
+    /// (the meeting stops on sleep, and device switches take seconds).
     public static let maxGap = sampleRate * 120
+    /// After a capture (re)started the gap is real however long the device was gone (a headset out
+    /// of range for five minutes), up to the longest meeting.
+    public static let maxRestartGap = sampleRate * 60 * (MeetingLimit.choices.max() ?? 180)
 
     public init(tolerance: Int = sampleRate) { self.tolerance = tolerance }
 
@@ -163,7 +166,7 @@ public struct ChannelAligner: Sendable {
     public func gap(written: Int, expected: Int, exact: Bool = false) -> Int {
         let g = expected - written
         guard g > (exact ? 0 : tolerance) else { return 0 }
-        return min(g, Self.maxGap)
+        return min(g, exact ? Self.maxRestartGap : Self.maxGap)
     }
 
     /// Host-clock nanoseconds since the start -> sample position.

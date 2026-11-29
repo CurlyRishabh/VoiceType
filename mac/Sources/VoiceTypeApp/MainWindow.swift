@@ -706,7 +706,7 @@ struct SettingsPane: View {
     @AppStorage(Key.flowBarIdle) var flowBarIdle = false
     @AppStorage(Key.history) var historyOn = true
     @AppStorage(Key.keepRecordings) var keepRecordings = false
-    @AppStorage(Key.meetingShortcut) var meetingShortcut = true
+    @AppStorage(Key.meetingShortcut) var meetingShortcut = false
     @AppStorage(Key.meetingMaxMinutes) var meetingMaxMinutes = MeetingLimit.defaultMinutes
     @AppStorage(Key.meetingAudioDays) var meetingAudioDays = AppSettings.meetingAudioDays
     @AppStorage(Key.meetingCallDetection) var meetingCallDetection = "ask"
@@ -911,7 +911,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingShortcut) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Meeting shortcut: \(KeyMonitor.meetingShortcutTitle)")
-                    Text("Starts and stops a meeting recording from any app. Also in the menu bar and the Meetings tab.")
+                    Text("Starts and stops a meeting recording from any app, which then no longer gets ⌃⌥R (in JetBrains IDEs it is Run…). Recording is also in the menu bar and the Meetings tab.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }

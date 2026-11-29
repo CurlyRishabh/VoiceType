@@ -22,7 +22,13 @@ final class CorrectionWatch {
     private var typed = ""
     private var known = PersonalDictionary.empty
     private var started: TimeInterval = 0
+    /// The field as the last read saw it, when that text was first read, and when last. An edit is
+    /// judged only if that text had stayed the same for `settle` seconds, so a word still being typed
+    /// when Return was pressed ("Shashi" → "Sash…") isn't taken for the fix.
     private var lastValue: String?
+    private var valueSince: TimeInterval = 0
+    private var valueSeen: TimeInterval = 0
+    static let settle = 0.4
     private var misses = 0
     private var onLearn: (([PersonalDictionary.Entry]) -> Void)?
 
@@ -102,7 +108,9 @@ final class CorrectionWatch {
             return seen ? judgeAndStop("text sent or cleared") : missed("dictation gone")
         }
         misses = 0
-        lastValue = v
+        let now = ProcessInfo.processInfo.systemUptime
+        if v != lastValue { lastValue = v; valueSince = now }
+        valueSeen = now
     }
 
     private func missed(_ why: String) {
@@ -118,6 +126,9 @@ final class CorrectionWatch {
         guard let value = lastValue, value != field.before + typed + field.after else {
             return Diagnostics.log("corrections: \(why), \(lastValue == nil ? "nothing read" : "no edits")")
         }
+        guard valueSeen - valueSince >= Self.settle else {
+            return Diagnostics.log("corrections: \(why), still being edited: not judged")
+        }
         guard let report = onLearn else { return }
         let (typed, known) = (self.typed, self.known)
         // On the main thread: NSSpellChecker isn't safe to use from other threads (the text is small).
@@ -129,11 +140,33 @@ final class CorrectionWatch {
         }
     }
 
-    /// Ordinary vocabulary in any language the system spell checker knows.
+    /// Ordinary vocabulary: a word the system spell checker accepts and also completes in lower case
+    /// (the word itself, or its plural or possessive: "yes" only shows as "yeses", "yes's"). The
+    /// checker accepts names it knows ("sara", "steven", "sasi") and some acronyms ("api") too, but
+    /// completes those capitalised or not at all, so fixing one ("Sara" → "Sarah") is still
+    /// learned. Completions are asked in English by name: with no language they follow whatever the
+    /// shared checker last worked in (after Hindi text they return nothing, and every word would
+    /// look like a name). About 1.3 ms a word. Main thread only.
     static func isWord(_ w: String) -> Bool {
+        guard isSpelledRight(w) else { return false }
         guard w.count > 1 else { return true }
         let checker = NSSpellChecker.shared
-        let miss = checker.checkSpelling(of: w, startingAt: 0, language: nil, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+        let range = NSRange(location: 0, length: (w as NSString).length)
+        let forms = [w, w + "'s", w + "’s", w + "s", w + "es"]
+        var languages = ["en"]
+        let own = checker.language()
+        if own.hasPrefix("en"), own != "en" { languages.append(own) }
+        return languages.contains { language in
+            (checker.completions(forPartialWordRange: range, in: w, language: language, inSpellDocumentWithTag: 0) ?? [])
+                .contains { forms.contains($0) }
+        }
+    }
+
+    /// The system spell checker accepts it, in any language it knows (names it knows included).
+    /// About 0.07 ms a word. Main thread only.
+    static func isSpelledRight(_ w: String) -> Bool {
+        guard w.count > 1 else { return true }
+        let miss = NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0, language: nil, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
         return miss.location == NSNotFound
     }
 }

@@ -11,8 +11,9 @@ public enum CorrectionLearner {
     /// The edited dictation may grow or shrink by this many words and still be compared.
     public static let maxDrift = 4
 
-    /// `isWord`: whether a word is ordinary vocabulary (the app asks the system spell checker).
-    /// Changing one real word into another is editing, not a misheard name, and is never learned.
+    /// `isWord`: whether a word is ordinary vocabulary (the app asks the system spell checker; a
+    /// name it happens to know, like "sara", doesn't count, see `CorrectionWatch.isWord`).
+    /// Changing a real word is editing, not a misheard name, and is never learned.
     public static func corrections(typed: String, before: String, after: String, now: String,
                                    known: PersonalDictionary = .empty,
                                    isWord: (String) -> Bool = { _ in false }) -> [PersonalDictionary.Entry] {
@@ -80,16 +81,24 @@ public enum CorrectionLearner {
     /// A misheard word fixed, not an edit: joined/split spelling ("get hub" → "GitHub"), a
     /// capitalised name or product ("kubernetes" → "Kubernetes", "iphone" → "iPhone"), or a new
     /// spelling of something that isn't ordinary vocabulary ("Rishab" → "Rishabh"). Not: sentence
-    /// capitals ("the" → "The"), grammar ("fix" → "fixes"), or swapping real words ("affect" → "effect").
+    /// capitals ("the" → "The"), grammar ("fix" → "fixes"), swapping real words ("affect" → "effect"),
+    /// or a real word turned into a name ("her" → "Hersh"): an entry applies to every later
+    /// dictation, so it would rewrite that word everywhere.
     static func isRespelling(_ old: [String], _ new: [String], isWord: (String) -> Bool) -> Bool {
         let from = old.joined(separator: " "), to = new.joined(separator: " ")
         let f = from.lowercased(), t = to.lowercased()
+        // In lower case: the macOS spell checker accepts almost any capitalised name ("Shashi",
+        // "Sasi", "Rishab"), so asking as written would stop every name from being learned.
+        let oldReal = old.allSatisfy { isWord($0.lowercased()) }
+        // A capital after the first letter, with lower case too: GitHub, iPhone, McDonald (not "AM").
+        let innerCapital = new.contains { $0.dropFirst().contains(where: \.isUppercase) && $0.contains(where: \.isLowercase) }
         let sameLetters = f.filter { !$0.isWhitespace } == t.filter { !$0.isWhitespace }
-        if sameLetters && old.count != new.count { return true } // joined or split
-        if f == t { // capitals only
-            let inner = new.contains { $0.dropFirst().contains(where: \.isUppercase) } // GitHub, iPhone, McDonald
-            return inner || !old.allSatisfy { isWord($0.lowercased()) }
+        if sameLetters && old.count != new.count { // joined or split
+            // Real words ("may be" → "maybe", "every one" → "everyone") is grammar, unless the result
+            // is a product name ("you tube" → "YouTube").
+            return innerCapital || !oldReal
         }
+        if f == t { return innerCapital || !oldReal } // capitals only ("am" → "AM" is not learned)
         // A word with a chunk stuck on or cut off ("Shashi" → "ShashiSasi" when the new word was typed
         // next to the old one): an unfinished edit, not a spelling.
         let (short, long) = f.count <= t.count ? (f, t) : (t, f)
@@ -99,10 +108,9 @@ public enum CorrectionLearner {
         // A word plus or minus a grammatical ending ("fix" → "fixes", "walked" → "walk").
         let endings = ["s", "es", "ed", "d", "ing", "er", "ly", "'s", "’s"]
         if endings.contains(where: { t == f + $0 || f == t + $0 }) { return false }
-        // In lower case: the macOS spell checker accepts almost any capitalised name ("Shashi",
-        // "Sasi", "Rishab"), so asking as written would stop every name from being learned.
-        let oldReal = old.allSatisfy { isWord($0.lowercased()) }, newReal = new.allSatisfy { isWord($0.lowercased()) }
-        return !(oldReal && newReal)
+        // Real words are never respelled into a name: every later "her" would become "Hersh", every
+        // "see my" "Seema". Except into a product name heard as words ("get hub" → "GitHub").
+        return !oldReal || (innerCapital && old.count != new.count)
     }
 
     /// Words with their edge punctuation removed ("GitHub," → "GitHub").

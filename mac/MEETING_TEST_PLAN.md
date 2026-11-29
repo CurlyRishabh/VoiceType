@@ -32,7 +32,7 @@ step now says in green or orange whether its permission really is on. Builds sig
 `~/Library/Application Support/VoiceType/Meetings/<date time title>/`.
 
 ### 1. Permissions and first run
-1. Fresh permissions: press **⌃⌥R**. Expect the one-time "Before you record a meeting" alert;
+1. Fresh permissions: menu bar › *Start meeting recording*. Expect the one-time "Before you record a meeting" alert;
    *Cancel* does nothing, *Start recording* starts. It never shows again.
 2. Expect macOS's **System Audio Recording** prompt (wording from `NSAudioCaptureUsageDescription`)
    and, once, the notification permission prompt. Allow both.
@@ -138,7 +138,8 @@ dictation stays responsive, the transcript is ready seconds after Stop, and meet
 and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meeting · …").
 
 ### 9. Shortcut
-1. Settings → Meetings → shortcut off: ⌃⌥R does nothing; on again: works.
+1. Fresh install: ⌃⌥R does nothing (off by default) and reaches the app in front. Settings → Meetings
+   → shortcut on: works; off again: does nothing.
 2. With VoiceOver on, ⌃⌥ is VoiceOver's modifier: check whether ⌃⌥R still reaches VoiceType.
 
 ### 10. Setup screens and paste
@@ -172,7 +173,10 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
    counting down, with *Record now* and × (cancel). At 0 it records.
 5. A recording of the call (from the card, the menu, or the shortcut / Start recording pressed
    during the call) stops by itself ~20 s after hanging up, once the others are quiet too:
-   "Transcript ready: the call ended". A meeting started before any call asks "Stop recording?".
+   "Transcript ready: the call ended". A meeting started before any call asks "Stop recording?",
+   even when the call came in its first minute (an in-person meeting with a short call in it).
+   Stop a recording yourself and start another while that card still shows: the card goes away
+   and can't stop the new one.
 6. Without a real call: launch with `open -n ~/Applications/VoiceType.app --env
    VOICETYPE_TEST_CALL="com.tinyspeck.slackmacgap 4 60"` (that app "uses the mic" from 4 s to 60 s).
 7. A second call that starts while the first is still "Wrapping up…" is offered once it finishes.
@@ -201,7 +205,12 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
    means the same fix isn't learned again.
 4. Rewriting a word into a different one ("report" → "invoice"), adding or deleting words, a
    word half retyped ("Rishab" → "Rish"), or editing text before the dictation adds nothing.
-5. Password fields and apps that don't expose their text are never read. `diagnostics.log` says
+   Nor does a real word turned into a name ("her" → "Hersh"), into capitals ("10 am" → "10 AM"),
+   or joined/split ("may be" → "maybe"); "get hub" → "GitHub" and "iphone" → "iPhone" still are.
+   A fix typed and sent at once (Return within a fraction of a second) is judged on the last text
+   that sat still, never a half-typed word.
+5. Password fields and apps that don't expose their text are never read, also when the focus
+   moves from the dictated field to a password field (Tab in a login form). `diagnostics.log` says
    why a field couldn't be read ("corrections: no readable text field in … : …").
 
 ### 15. Telling the other speakers apart (Settings › Meetings › Tell the other speakers apart)
@@ -246,3 +255,21 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
 4. History: replace history.json in the app's container with broken JSON and relaunch: History is
    empty, the broken file is kept as history-unreadable-<time>.json, and new dictations are saved.
 
+
+### 19. Review fixes (PR #2 review)
+1. AirPods: start a meeting with AirPods as the mic and play music; switch them to a call profile
+   (join a call). Console (process VoiceType) shows "dropping audio until it reopens"; mic.wav has
+   a short silence there, no sped-up or garbled audio, and later "Me" lines still line up with
+   "Others".
+2. Turn the headset off for 3+ minutes mid-meeting, then back on: later "Me" lines keep their times.
+3. Rename "Weekly sync" → "Weekly": the folder follows. "Weekly sync" → "Weekly Sync": the folder
+   is renamed in place, not to "Weekly Sync 2". "Q3 2026" → "Q3": the folder follows.
+4. A "Call ended. Stop recording?" card on screen: stop the meeting from the menu bar: the card
+   goes away at once.
+5. Quit while a re-transcribe runs: no crash report; the meeting keeps its previous transcript.
+   Quit while a stopped meeting is still being transcribed (after the 15 s wait): next launch
+   finishes it.
+6. Dictation set to Moonshine (English) during a meeting: after the first dictation, neither
+   dictation nor the meeting's next chunk loads its model again (Debug tab: load 0 ms).
+7. With a busy app in front (one that is slow to answer Accessibility), the start sound and the
+   mic start without waiting for it.

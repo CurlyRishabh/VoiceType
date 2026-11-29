@@ -25,7 +25,7 @@ enum Key {
     static let flowBarIdle = "flow_bar_idle"    // show the idle sliver (off unless turned on in Advanced)
     static let onboardingDone = "onboarding_done"
     static let onboardingStep = "onboarding_step"  // resume setup after macOS "Quit & Reopen"
-    static let meetingShortcut = "meeting_shortcut"          // ⌃⌥R starts and stops a meeting recording
+    static let meetingShortcut = "meeting_shortcut"          // ⌃⌥R starts and stops a meeting recording (off by default: apps use it)
     static let meetingMaxMinutes = "meeting_max_minutes"     // 30 | 60 | 120 | 180
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep
     static let meetingCallDetection = "meeting_call_detection" // off | ask | auto
@@ -49,7 +49,7 @@ enum AppSettings {
             Key.capitalize: true, Key.finalPunct: true, Key.polish: true, Key.polishStyle: "casual",
             Key.hotkey: 0, Key.history: true, Key.keepRecordings: false, Key.showHUD: true,
             Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
-            Key.meetingShortcut: true, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true,
+            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
             Key.style(.messages): StyleChoice.casual.rawValue, Key.style(.email): StyleChoice.formal.rawValue,
             Key.style(.notes): StyleChoice.notes.rawValue, Key.style(.other): StyleChoice.off.rawValue,

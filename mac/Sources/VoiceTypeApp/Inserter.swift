@@ -36,14 +36,13 @@ enum Inserter {
     static let maxWatchedCharacters = 20_000
 
     /// Asked on every dictation, on the main thread: each Accessibility call waits at most 0.25 s for
-    /// a busy app (the default is 6 s). Password fields are never read.
+    /// a busy app (the default is 6 s), and an app that let one run out isn't asked again (see
+    /// `focusedElement`). Password fields are never read.
     static func focusedField(limit: Int = maxWatchedCharacters) -> Field? {
         guard isTrusted else { return miss("no Accessibility") }
         guard let element = focusedElement() else { return miss("no focused element (AX \(lastFocusError.rawValue))") }
         AXUIElementSetMessagingTimeout(element, 0.25)
-        var subrole: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        if (subrole as? String) == (kAXSecureTextFieldSubrole as String) { return miss("password field") }
+        if isSecure(element) { return miss("password field, or the app didn't answer") }
         var count: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success,
            let n = count as? Int, n > limit { return miss("too long") }
@@ -77,8 +76,11 @@ enum Inserter {
         if let pid = frontmostPID() {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.25)
+            let asked = ProcessInfo.processInfo.systemUptime
             if let e = focused(in: app) { return e }
             lastFocusError = focusError
+            // It ran out the timeout: a busy app. Asking again (or system-wide) would only wait as long again.
+            if ProcessInfo.processInfo.systemUptime - asked > 0.2 { return nil }
             // Once per app: a busy app that just didn't answer shouldn't hold up every paste.
             if manualAccessibilityAsked.insert(pid).inserted,
                AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
@@ -133,11 +135,22 @@ enum Inserter {
         return CFEqual(el, element) ? .here : .moved(el)
     }
 
-    /// A field's whole text (nil if it can't be read any more).
+    /// A field's whole text (nil if it can't be read any more, or it is a password field: the focus
+    /// can move to one while a dictation's field is watched).
     static func value(of element: AXUIElement) -> String? {
+        guard !isSecure(element) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
         return value as? String
+    }
+
+    /// A password field (secure text field), whose text is never read. An app that doesn't answer
+    /// counts as one (it's asked again on the next read); a field without a subrole doesn't.
+    static func isSecure(_ element: AXUIElement) -> Bool {
+        var subrole: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        if error == .cannotComplete { return true }
+        return (subrole as? String) == (kAXSecureTextFieldSubrole as String)
     }
 
     static func insert(_ text: String) -> Outcome {

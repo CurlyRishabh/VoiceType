@@ -70,15 +70,28 @@ final class MeetingStore: ObservableObject {
     func rename(_ e: Entry, to title: String, folderInUse: Bool) -> Entry? {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return e }
-        var info = e.info
+        // From disk, not the copy the caller holds: a transcript saved meanwhile must not be written over.
+        var info = MeetingFiles.readInfo(e.folder) ?? e.info
         let titleChanged = t != info.title
         info.title = t
         var folder = e.folder
         if !folderInUse {
             let name = MeetingFiles.folderName(start: info.startedAt, title: t)
-            if !folder.lastPathComponent.hasPrefix(name) { // "<name> 2" (a duplicate) already fits
-                let dest = MeetingFiles.uniqueFolder(in: root, name: name)
-                if (try? FileManager.default.moveItem(at: folder, to: dest)) != nil {
+            let current = folder.lastPathComponent
+            // "<name> 2" is a duplicate's folder only while "<name>" is taken ("Q3 2026" → "Q3" moves).
+            let nameTaken = FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path)
+            let fits = current == name || (nameTaken && MeetingFiles.folderFits(current, name: name))
+            if !fits {
+                // Only capitals changed ("Weekly sync" → "Weekly Sync", or its duplicate "… 2"): this
+                // folder is renamed in place, keeping its number (on a case-insensitive disk the new
+                // name is taken, by this very folder or the one it duplicates).
+                let lower = current.lowercased(), lowerName = name.lowercased()
+                let sameName = lower == lowerName || (nameTaken && MeetingFiles.folderFits(lower, name: lowerName))
+                let dest = sameName ? root.appendingPathComponent(name + lower.dropFirst(lowerName.count), isDirectory: true)
+                    : MeetingFiles.uniqueFolder(in: root, name: name)
+                let moved = sameName ? Darwin.rename(folder.path, dest.path) == 0
+                    : (try? FileManager.default.moveItem(at: folder, to: dest)) != nil
+                if moved {
                     folder = dest
                     onRename?(e.id, dest.lastPathComponent)
                 }
@@ -95,7 +108,7 @@ final class MeetingStore: ObservableObject {
 
     /// Names one of the others ("Speaker 2" → "Priya"); empty puts the number back. transcript.md follows.
     func renameSpeaker(_ e: Entry, voice: Int, to name: String) {
-        var info = e.info
+        var info = MeetingFiles.readInfo(e.folder) ?? e.info
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         info.speakerNames[String(voice)] = n.isEmpty ? nil : n
         try? MeetingFiles.writeInfo(info, to: e.folder)
@@ -107,10 +120,11 @@ final class MeetingStore: ObservableObject {
     func addNote(_ e: Entry, _ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        let info = MeetingFiles.readInfo(e.folder) ?? e.info
         var notes = MeetingFiles.readNotes(e.folder)
-        notes.append(MeetingNote(at: e.info.durationSeconds, text: t))
+        notes.append(MeetingNote(at: info.durationSeconds, text: t))
         try? MeetingFiles.writeNotes(notes, to: e.folder)
-        if e.info.status.hasTranscript { try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(e.folder), info: e.info, to: e.folder) }
+        if info.status.hasTranscript { try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(e.folder), info: info, to: e.folder) }
         refresh()
     }
 
@@ -150,6 +164,8 @@ final class MeetingController: ObservableObject {
         var action: String?
         var run: (() -> Void)?
         var seconds: TimeInterval = 5
+        /// False once the notice no longer applies (it is then not shown).
+        var valid: (() -> Bool)?
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -567,12 +583,6 @@ final class MeetingController: ObservableObject {
 
     // MARK: stop
 
-    /// A call started while this (hand-started) recording was going: it now ends with that call.
-    func adoptCall() {
-        guard phase == .recording else { return }
-        startedForCall = true
-    }
-
     func stop(_ reason: MeetingInfo.StopReason = .user) {
         guard phase == .recording, let pipeline, var info, let folder else { return }
         timer?.invalidate()
@@ -766,6 +776,7 @@ final class MeetingController: ObservableObject {
             try? MeetingFiles.writeInfo(info, to: entry.folder)
             store.refresh()
             done(store.entry(entry.id))
+            recoverInterrupted() // the other interrupted meetings go on (each is tried once per launch)
         }
     }
 
@@ -821,6 +832,17 @@ final class MeetingController: ObservableObject {
             && FileManager.default.fileExists(atPath: e.folder.appendingPathComponent(MeetingChannel.others.fileName).path)
     }
 
+    /// A finished meeting that may be deleted now: not being recorded, finished or transcribed again.
+    /// (Speaker work may still run: it finds the folder gone and writes nothing.)
+    func discardable(_ id: String) -> Bool { id != currentID && id != recoveringID }
+
+    /// Deletes a finished meeting ("Started by mistake? Discard"), with any speaker work queued for it.
+    func discard(_ e: MeetingStore.Entry) {
+        guard discardable(e.id) else { return }
+        speakerJobs.removeAll { $0.id == e.id }
+        store.delete(e)
+    }
+
     /// In use by recovery, re-transcribe or speaker work (running or queued): no folder moves.
     func isBusy(_ id: String) -> Bool {
         id == currentID || id == recoveringID || id == identifyingID || speakerJobs.contains { $0.id == id }
@@ -866,7 +888,7 @@ final class MeetingController: ObservableObject {
         guard e.id != currentID, e.id != recoveringID, e.id != identifyingID,
               !speakerJobs.contains(where: { $0.id == e.id }) else { return } // a queued speaker job still needs it
         MeetingFiles.deleteAudio(e.folder)
-        var info = e.info
+        var info = MeetingFiles.readInfo(e.folder) ?? e.info
         info.audioKept = false
         try? MeetingFiles.writeInfo(info, to: e.folder)
         store.refresh()

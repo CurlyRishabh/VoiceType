@@ -102,19 +102,12 @@ final class Dictation {
         }
 
         let front = NSWorkspace.shared.frontmostApplication
-        let category = AppStyleMap.category(bundleID: front?.bundleIdentifier)
-        let ctx = Inserter.focusedContext()
-        target = Target(appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
-                        style: AppSettings.styleChoice(category),
-                        startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
-
         let rec = Recorder(vadModel: models.vadFile)
         rec.autoStop = false // you decide when to stop: release fn, or tap it in hands-free
         rec.maxDurationMillis = Self.holdLimitMillis
         rec.onLevel = { [weak self] in self?.onLevel?($0) }
         let gen = generation + 1
         generation = gen
-        readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
         rec.onAutoStop = { [weak self] _ in
             guard let self, self.generation == gen else { return }
             self.onEndedByItself?()
@@ -138,6 +131,14 @@ final class Dictation {
         partials = []
         startedAt = Date()
         state = .listening
+        // Only now that the mic is live: the field around the cursor, read through Accessibility, can
+        // take a moment when the app in front is busy.
+        let category = AppStyleMap.category(bundleID: front?.bundleIdentifier)
+        let ctx = Inserter.focusedContext()
+        target = Target(appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
+                        style: AppSettings.styleChoice(category),
+                        startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
+        readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
         return true
     }
 
@@ -241,12 +242,12 @@ final class Dictation {
         }
     }
 
-    /// The spell checker's answers, kept across dictations (main thread; ~0.7 ms a word otherwise).
+    /// The spell checker's answers, kept across dictations (main thread).
     private static var wordCache: [String: Bool] = [:]
     private static func isWord(_ w: String) -> Bool {
         if let known = wordCache[w] { return known }
         if wordCache.count > 20_000 { wordCache.removeAll() }
-        let answer = CorrectionWatch.isWord(w)
+        let answer = CorrectionWatch.isSpelledRight(w) // up to 150 a window: the plain, fast check
         wordCache[w] = answer
         return answer
     }

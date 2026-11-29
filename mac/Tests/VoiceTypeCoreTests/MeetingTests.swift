@@ -335,6 +335,15 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(MeetingFiles.uniqueFolder(in: root, name: "X").lastPathComponent == "X 2")
     }
 
+    @Test func folderFitsTitle() {
+        #expect(MeetingFiles.folderFits("2025-11-25 1402 Weekly", name: "2025-11-25 1402 Weekly"))
+        #expect(MeetingFiles.folderFits("2025-11-25 1402 Weekly 2", name: "2025-11-25 1402 Weekly")) // a duplicate
+        // "Weekly sync" renamed to "Weekly": the folder must follow.
+        #expect(!MeetingFiles.folderFits("2025-11-25 1402 Weekly sync", name: "2025-11-25 1402 Weekly"))
+        #expect(!MeetingFiles.folderFits("2025-11-25 1402 Weekly 2b", name: "2025-11-25 1402 Weekly"))
+        #expect(!MeetingFiles.folderFits("2025-11-25 1402 Weekly sync", name: "2025-11-25 1402 Weekly Sync")) // capitals
+    }
+
     @Test func roundTrip() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -471,6 +480,9 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(a.gap(written: 16_000, expected: 16_500, exact: true) == 500) // first buffer after a (re)start
         #expect(a.gap(written: 16_000, expected: 15_000, exact: true) == 0)
         #expect(a.gap(written: 0, expected: Int.max / 2) == ChannelAligner.maxGap) // a bad timestamp can't allocate gigabytes
+        // A mic back after 5 minutes: filled in full, so later "Me" lines stay in place.
+        #expect(a.gap(written: 16_000, expected: 16_000 + 5 * 60 * 16_000, exact: true) == 5 * 60 * 16_000)
+        #expect(a.gap(written: 0, expected: Int.max / 2, exact: true) == ChannelAligner.maxRestartGap)
         #expect(ChannelAligner.position(nanosSinceStart: 2_500_000_000) == 40_000)
         #expect(ChannelAligner.position(nanosSinceStart: 3 * 3600 * 1_000_000_000) == 3 * 3600 * 16_000)
     }

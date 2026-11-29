@@ -9,7 +9,7 @@ public enum ScreenNames {
 
     /// `sources` most useful first (the window title, the text being typed in, the rest of the
     /// window). Each name once, in that order, more frequent first within a source.
-    /// At most `maxChecks` spell-checker questions (each one ~0.7 ms on the main thread).
+    /// At most `maxChecks` spell-checker questions (on the main thread).
     public static func extract(_ sources: [String], isWord: (String) -> Bool, limit: Int = maxNames, maxChecks: Int = 150) -> [String] {
         var found: [String: (word: String, source: Int, count: Int, order: Int)] = [:]
         var order = 0

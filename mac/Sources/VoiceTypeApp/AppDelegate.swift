@@ -42,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var lastApp: String?
     /// A meeting notice that arrived while a dictation had the flow bar.
     private var noticeQueue: [MeetingController.Notice] = []
+    /// The queued notice last put on the flow bar, to take it down once it no longer applies.
+    private var shownNotice: (text: String, valid: (() -> Bool)?)?
     /// Flow bar and windows kept out of screen capture (a meeting is on and the setting allows it).
     private var captureHidden = false
 
@@ -288,6 +290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func meetingPhase(_ p: MeetingController.Phase) {
         if p != .idle, callOffer != nil { withdrawCallOffer() } // started another way (shortcut, menu)
+        // A "Stop recording?" card on screen about the meeting that just stopped: gone now.
+        if flowBar.model.phase == .notice, let shown = shownNotice, flowBar.model.notice == shown.text, shown.valid?() == false {
+            shownNotice = nil
+            flowBar.set(.idle)
+            DispatchQueue.main.async { [weak self] in self?.showNextNotice() }
+        }
         refreshIcon()
         applyCaptureHiding()
         if p == .idle { flowBar.setMeeting(nil) } else { updateMeetingBar() }
@@ -322,8 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func showNextNotice() {
+        noticeQueue.removeAll { $0.valid?() == false } // about a meeting that has moved on
         guard dictation.state == .idle, flowBar.model.phase != .notice, flowBar.model.phase != .call, !noticeQueue.isEmpty else { return }
         let n = noticeQueue.removeFirst()
+        shownNotice = (n.text, n.valid)
         let run = n.run
         flowBar.model.onNoticeAction = { [weak self] in
             run?()
@@ -351,8 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if MeetingLimit.looksAccidental(words: info.wordCount, seconds: info.durationSeconds) {
             meetingNotice(.init(text: "Started by mistake? Only \(info.wordCount) words", action: "Discard", run: { [weak self] in
                 guard let self else { return }
+                // Still that meeting (a folder name can be reused after a rename), and nothing is using it.
+                guard let now = self.meetingStore.entry(e.id), now.info.startedAt == e.info.startedAt,
+                      self.meetings.discardable(e.id) else { return }
                 if self.mainModel.openMeeting == e.id { self.mainModel.openMeeting = nil }
-                self.meetingStore.delete(e)
+                self.meetings.discard(now)
             }, seconds: 10))
             return
         }
@@ -420,10 +433,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         switch event {
         case .started(let app):
             guard meetings.phase == .idle else {
+                // A recording started by hand stays one: when this call ends it asks, it never stops by
+                // itself (an in-person meeting with a short call in it goes on).
                 if meetings.phase == .finishing { missedCall = app }
-                // Started by hand as the call began (within a minute), in a call app: it ends with the call.
-                // Not an older recording, and not a browser (voice search, an AI voice chat).
-                if meetings.isRecording, !app.isBrowser, meetings.elapsed <= 60 { meetings.adoptCall() }
                 return
             }
             // A browser holding the mic may be voice typing or an AI voice chat: always ask.
@@ -435,11 +447,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             // A recording of this call stops by itself, once the others have also gone quiet (an app
             // that releases the mic on mute isn't a hang-up). A browser "call" or a recording started
             // for something else asks.
-            if meetings.startedForCall, !app.isBrowser {
-                stopWhenCallIsOver(app, checks: 0)
+            if meetings.startedForCall, !app.isBrowser, let id = meetings.currentID {
+                stopWhenCallIsOver(app, id: id, checks: 0)
             } else {
-                meetingNotice(.init(text: "Call in \(app.name) ended. Stop recording?", action: "Stop",
-                                    run: { [weak self] in self?.meetings.stop() }, seconds: Self.callCardSeconds))
+                askToStop(after: app)
             }
         }
     }
@@ -512,17 +523,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Auto-recorded call over: stop once the others have also been quiet for 20 s (people say
     /// goodbye after hanging up the mic in some apps). Checks every 10 s for up to 3 minutes; a
     /// call that comes back, or a manual stop, ends the checking.
-    private func stopWhenCallIsOver(_ app: CallApps.App, checks: Int) {
-        guard meetings.isRecording, meetings.startedForCall, calls.activeCall == nil else { return }
+    private func stopWhenCallIsOver(_ app: CallApps.App, id: String, checks: Int) {
+        guard meetings.isRecording, meetings.currentID == id, meetings.startedForCall, calls.activeCall == nil else { return }
         let quiet = meetings.secondsSinceOthersHeard
         // Never heard the others (no system audio): can't tell the call is over, so ask.
         if quiet.isFinite, quiet > 20 { meetings.stop(.callEnded); return }
-        guard checks < 18, quiet.isFinite else {
-            meetingNotice(.init(text: "Call in \(app.name) ended. Stop recording?", action: "Stop",
-                                run: { [weak self] in self?.meetings.stop() }, seconds: Self.callCardSeconds))
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.stopWhenCallIsOver(app, checks: checks + 1) }
+        guard checks < 18, quiet.isFinite else { return askToStop(after: app) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.stopWhenCallIsOver(app, id: id, checks: checks + 1) }
+    }
+
+    /// "Call in … ended. Stop recording?" for the meeting recording now. The card can wait behind a
+    /// dictation and stays a while: it is dropped, and Stop does nothing, once that meeting has
+    /// stopped, so it can never stop a newer one.
+    private func askToStop(after app: CallApps.App) {
+        guard meetings.isRecording, let id = meetings.currentID else { return }
+        let same = { [weak self] in self?.meetings.isRecording == true && self?.meetings.currentID == id }
+        meetingNotice(.init(text: "Call in \(app.name) ended. Stop recording?", action: "Stop",
+                            run: { [weak self] in if same() { self?.meetings.stop() } }, seconds: Self.callCardSeconds, valid: same))
     }
 
     /// The Meetings tab, opened on one meeting.
