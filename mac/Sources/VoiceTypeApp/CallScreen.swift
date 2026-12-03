@@ -25,6 +25,7 @@ final class CallScreenWatcher {
     /// Windows where speaking labels were found: read first next time.
     private var hotWindows: [pid_t: String] = [:]
     private var polls = 0, hits = 0
+    private var stopped = false
 
     init(startUptime: TimeInterval) { self.startUptime = startUptime }
 
@@ -36,18 +37,18 @@ final class CallScreenWatcher {
         timer = t
     }
 
-    /// Stops reading; returns everything seen.
-    func stop() -> [ScreenSighting] {
-        queue.sync {
-            timer?.cancel()
-            timer = nil
-            Diagnostics.log("call screen: \(hits) of \(polls) reads saw someone speaking")
-            return sightings
+    /// Stops reading. Does not wait: a read in flight finishes on its own and is dropped.
+    func stop() {
+        queue.async {
+            self.stopped = true
+            self.timer?.cancel()
+            self.timer = nil
+            Diagnostics.log("call screen: \(self.hits) of \(self.polls) reads saw someone speaking")
         }
     }
 
     private func poll() {
-        guard AXIsProcessTrusted() else { return }
+        guard !stopped, AXIsProcessTrusted() else { return }
         let running = NSWorkspace.shared.runningApplications.filter { app in
             guard let id = app.bundleIdentifier, !app.isTerminated else { return false }
             return Self.apps.contains { id.hasPrefix($0) }

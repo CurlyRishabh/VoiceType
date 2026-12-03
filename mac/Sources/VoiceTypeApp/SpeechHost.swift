@@ -27,6 +27,13 @@ final class SpeechHost {
     private(set) var loadedName: String?
     private(set) var lastLanguage: String?
     var isRecording: () -> Bool = { false }
+    /// A dictation is recording or being transcribed (any thread): meeting drafts wait for it.
+    var dictating: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return dictatingFlag }
+        set { flagLock.lock(); dictatingFlag = newValue; flagLock.unlock() }
+    }
+    private let flagLock = NSLock()
+    private var dictatingFlag = false
     /// A meeting is recording: keep the model (no idle release, no release on a memory *warning*).
     private var held = false
     /// While held: the meeting's model, kept loaded while a dictation uses another engine (Moonshine

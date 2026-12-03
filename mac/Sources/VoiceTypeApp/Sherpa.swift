@@ -383,11 +383,6 @@ enum MeetingSpeakers {
             for (v, name) in result.names where info.speakerNames[String(v)] == nil { info.speakerNames[String(v)] = name }
             MeetingVoiceFiles.writePrints(result.prints, to: folder)
             try? MeetingFiles.writeTranscript(result.segments, info: info, to: folder)
-            if AppSettings.d.bool(forKey: Key.meetingRememberVoices) {
-                for (v, name) in result.fromScreen {
-                    if let p = result.prints[v] { VoiceStore.shared.remember(name: name, vector: p, source: MeetingVoiceFiles.source(info, voice: v)) }
-                }
-            }
         }
         try? MeetingFiles.writeInfo(info, to: folder)
         return info

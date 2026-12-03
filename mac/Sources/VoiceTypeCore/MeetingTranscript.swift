@@ -216,8 +216,9 @@ public enum EchoFilter {
         isEcho(words(mine), heard: words(theirs), lines: [words(theirs)])
     }
 
-    /// `mine` without the runs of `run` words in a row that the others also said (what the mic
-    /// heard from the speakers). For the live draft, where whole lines can't be judged yet.
+    /// `mine` without the others' words the mic heard from the speakers: dropped only when such
+    /// runs cover most of it (the line filter's rule), so a reply that repeats a few of their words
+    /// stays whole. For the live draft, where whole lines can't be judged yet.
     public static func stripEcho(_ mine: String, heard: String) -> String {
         let theirs = words(heard)
         let tokens = mine.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -229,8 +230,12 @@ public enum EchoFilter {
         for i in 0...(idx.count - run) where runs.contains(idx[i..<(i + run)].map { norm[$0] }.joined(separator: " ")) {
             for k in i..<(i + run) { drop.insert(idx[k]) }
         }
-        guard !drop.isEmpty else { return mine }
-        return tokens.indices.filter { !drop.contains($0) }.map { tokens[$0] }.joined(separator: " ")
+        guard Double(drop.count) / Double(idx.count) < threshold else { return "" }
+        // A mostly-mine draft that starts or ends with their words (one chunk holds both): trim those ends.
+        var lo = 0, hi = tokens.count
+        while lo < hi, drop.contains(lo) || norm[lo].isEmpty { lo += 1 }
+        while hi > lo, drop.contains(hi - 1) { hi -= 1 }
+        return tokens[lo..<hi].joined(separator: " ")
     }
 
     static func words(_ text: String) -> [String] {

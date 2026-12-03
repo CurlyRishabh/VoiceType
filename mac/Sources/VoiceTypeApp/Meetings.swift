@@ -331,7 +331,7 @@ final class MeetingController: ObservableObject {
             return
         }
         wire(pipeline)
-        pipeline.draftsPaused = { [weak speech] in speech?.isRecording() ?? false }
+        pipeline.draftsPaused = { [weak speech] in speech?.dictating ?? false }
         let mic = MicCapture(), system = SystemAudioCapture()
         wire(mic, .me, pipeline)
         wire(system, .others, pipeline)
@@ -530,7 +530,7 @@ final class MeetingController: ObservableObject {
         system = nil
         pipeline?.finish { _ in } // seals and closes the files
         pipeline = nil
-        _ = screen?.stop()
+        screen?.stop()
         screen = nil
         liveDrafts = [:]
         liveNames = [:]
@@ -638,7 +638,8 @@ final class MeetingController: ObservableObject {
         system = nil
         let stoppedAt = Date()
         if let screen {
-            MeetingVoiceFiles.writeSightings(screen.stop(), to: folder)
+            screen.stop() // async: an accessibility read in flight finishes on its own
+            MeetingVoiceFiles.writeSightings(sightings, to: folder)
             self.screen = nil
         }
         liveDrafts = [:]
@@ -679,6 +680,7 @@ final class MeetingController: ObservableObject {
             try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(folder), info: info, to: folder)
         }
         pipeline = nil
+        voiceQueue.async { [weak self] in self?.livePrinter = nil }
         liveSegments = []
         liveNames = [:]
         sightings = []
@@ -990,9 +992,8 @@ final class MeetingController: ObservableObject {
         if var d = liveDrafts[.me] {
             if UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) {
                 var heard = liveDrafts[.others]?.text ?? ""
-                for s in liveSegments.reversed() {
-                    if s.end < d.start - 2 { break }
-                    if s.channel == .others { heard = s.text + " " + heard }
+                for s in liveSegments.suffix(40) where s.channel == .others && s.end >= d.start - 2 {
+                    heard = s.text + " " + heard
                 }
                 let mine = EchoFilter.stripEcho(d.text, heard: heard).trimmingCharacters(in: .whitespaces)
                 d = MeetingPipeline.Draft(start: d.start, end: d.end, text: mine)
@@ -1029,7 +1030,7 @@ final class MeetingController: ObservableObject {
                 unnamed.append(s)
             }
         }
-        guard UserDefaults.standard.bool(forKey: Key.meetingRememberVoices), let folder, let models = MeetingSpeakers.models else { return }
+        guard speakersOn, UserDefaults.standard.bool(forKey: Key.meetingRememberVoices), let folder, let models = MeetingSpeakers.models else { return }
         let library = VoiceStore.shared.library
         guard !library.voices.isEmpty else { return }
         let candidates = unnamed.filter { $0.end - $0.start >= 1.5 }

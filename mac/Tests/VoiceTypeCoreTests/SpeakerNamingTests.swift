@@ -136,5 +136,10 @@ import Testing
         #expect(EchoFilter.stripEcho(mine, heard: theirs) == "Hi both, quick check.")
         #expect(EchoFilter.stripEcho("Sounds good to me", heard: "Thursday works") == "Sounds good to me")
         #expect(EchoFilter.stripEcho("Yes", heard: "") == "Yes")
+        // Mostly their words: the whole draft is echo.
+        #expect(EchoFilter.stripEcho("signed off the estimate yesterday", heard: theirs) == "")
+        // A reply that shares a few words in the middle stays whole.
+        #expect(EchoFilter.stripEcho("Okay so the estimate yesterday was fine for me and the team", heard: theirs)
+                == "Okay so the estimate yesterday was fine for me and the team")
     }
 }

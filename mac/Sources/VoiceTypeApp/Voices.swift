@@ -28,8 +28,19 @@ final class VoiceStore: ObservableObject {
     }
 
     func forget(source: String) { change { $0.forget(source: source) } }
-    func forget(_ id: UUID) { change { $0.forget(id: id) } }
-    func forgetAll() { change { $0.voices = [] } }
+
+    /// Forgets a person, and removes their prints from the meetings they came from too (otherwise
+    /// renaming that speaker again would bring the voice back).
+    func forget(_ id: UUID) {
+        let sources = Set(library.voices.first { $0.id == id }?.prints.map(\.source) ?? [])
+        change { $0.forget(id: id) }
+        MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { sources.contains($0) }
+    }
+
+    func forgetAll() {
+        change { $0.voices = [] }
+        MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { _ in true }
+    }
 
     private func change(_ edit: (inout VoiceLibrary) -> Void) {
         lock.lock()
@@ -69,6 +80,17 @@ enum MeetingVoiceFiles {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent(printsName)),
               let byKey = try? JSONDecoder().decode([String: [Float]].self, from: data) else { return [:] }
         return Dictionary(byKey.compactMap { k, v in Int(k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Drops the prints whose source matches, in every meeting folder under `root`.
+    static func removePrints(in root: URL, where matches: (String) -> Bool) {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for f in folders where FileManager.default.fileExists(atPath: f.appendingPathComponent(printsName).path) {
+            guard let info = MeetingFiles.readInfo(f) else { continue }
+            let prints = readPrints(f)
+            let kept = prints.filter { !matches(source(info, voice: $0.key)) }
+            if kept.count != prints.count { writePrints(kept, to: f) }
+        }
     }
 
     static func writeSightings(_ s: [ScreenSighting], to folder: URL) {

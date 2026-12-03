@@ -158,6 +158,13 @@ public enum ScreenSpeakers {
         return s
     }
 
+    private static let speakingPatterns: [NSRegularExpression] = [
+        #"^(?:currently\s+)?(?:speaking|talking)\s*(?:now)?\s*[:\-–]\s*(.+)$"#,
+        #"^(.+?)\s+is\s+(?:now\s+)?(?:speaking|talking)\b"#,
+        #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)\b"#,
+        #"^(.+?)\s+(?:speaking|talking)$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
     /// The person an accessibility label says is speaking: "Priya Shah is speaking",
     /// "Priya Shah, speaking", "Priya Shah (speaking)", "Speaking: Priya Shah", "Priya Shah is talking".
     /// Labels that say someone is NOT speaking, or is muted, give nil.
@@ -166,15 +173,8 @@ public enum ScreenSpeakers {
         guard l.count <= 200, l.range(of: #"\b(?:speaking|talking)\b"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         if l.range(of: #"\b(?:not|stopped|isn't|isn’t)\s+(?:speaking|talking)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
         if l.range(of: #"\((?:you|me)\)"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil } // your own tile
-        let patterns = [
-            #"^(?:currently\s+)?(?:speaking|talking)\s*(?:now)?\s*[:\-–]\s*(.+)$"#,
-            #"^(.+?)\s+is\s+(?:now\s+)?(?:speaking|talking)\b"#,
-            #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)\b"#,
-            #"^(.+?)\s+(?:speaking|talking)$"#,
-        ]
-        for p in patterns {
-            guard let re = try? NSRegularExpression(pattern: p, options: [.caseInsensitive]),
-                  let m = re.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)),
+        for re in speakingPatterns {
+            guard let m = re.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)),
                   let r = Range(m.range(at: 1), in: l) else { continue }
             // "Priya Shah, muted, speaking" can't be right; keep only the part before other states.
             let name = l[r].split(separator: ",").first.map(String.init) ?? String(l[r])

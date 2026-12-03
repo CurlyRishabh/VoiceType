@@ -964,7 +964,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingRememberVoices) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember voices")
-                    Text("When you name a speaker, VoiceType keeps a voice print on this Mac and names that person in later meetings. Prints never leave this Mac.")
+                    Text("When you name a speaker (right-click their name), VoiceType keeps a voice print on this Mac and names that person in later meetings. Names read from Teams or Slack are not remembered until you keep them. Prints never leave this Mac.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }

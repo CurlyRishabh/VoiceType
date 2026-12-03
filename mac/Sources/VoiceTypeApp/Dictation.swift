@@ -29,7 +29,12 @@ final class Dictation {
     /// A new dictation was asked for while the last one is still being transcribed or typed.
     var onBusy: (() -> Void)?
 
-    private(set) var state: State = .idle { didSet { onState?(state) } }
+    private(set) var state: State = .idle {
+        didSet {
+            speech.dictating = state == .listening || state == .transcribing
+            onState?(state)
+        }
+    }
     private(set) var handsFree = false
     private(set) var startedAt: Date?
 
