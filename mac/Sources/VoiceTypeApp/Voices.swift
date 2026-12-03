@@ -1,0 +1,82 @@
+import Foundation
+import VoiceTypeCore
+
+/// The remembered voices (voices.json next to the meetings). Thread-safe; changes are saved at once.
+/// Voice prints are personal data: they never leave this Mac, and Settings › Meetings forgets them.
+final class VoiceStore: ObservableObject {
+    static let shared = VoiceStore()
+
+    private let lock = NSLock()
+    private var lib: VoiceLibrary
+    let file: URL
+
+    /// For the Settings list (main thread).
+    @Published private(set) var voices: [KnownVoice] = []
+
+    /// VOICETYPE_VOICES: another file (headless tests).
+    init(file: URL = ProcessInfo.processInfo.environment["VOICETYPE_VOICES"].map { URL(fileURLWithPath: $0) }
+            ?? ModelStore.realHome.appendingPathComponent("Library/Application Support/VoiceType/voices.json")) {
+        self.file = file
+        lib = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(VoiceLibrary.self, from: $0) } ?? VoiceLibrary()
+        voices = lib.voices
+    }
+
+    var library: VoiceLibrary { lock.lock(); defer { lock.unlock() }; return lib }
+
+    func remember(name: String, vector: [Float], source: String) {
+        change { $0.remember(name: name, vector: vector, source: source) }
+    }
+
+    func forget(source: String) { change { $0.forget(source: source) } }
+    func forget(_ id: UUID) { change { $0.forget(id: id) } }
+    func forgetAll() { change { $0.voices = [] } }
+
+    private func change(_ edit: (inout VoiceLibrary) -> Void) {
+        lock.lock()
+        edit(&lib)
+        let snapshot = lib
+        lock.unlock()
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+        } catch {
+            NSLog("VoiceType: couldn't save voices: %@", error.localizedDescription)
+        }
+        let publish = { self.voices = snapshot.voices }
+        if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }
+    }
+}
+
+/// Per-meeting files for naming speakers: voice prints (prints.json) and what the call app's screen
+/// showed (screen.json). Both stay in the meeting folder; deleting the meeting deletes them.
+enum MeetingVoiceFiles {
+    static let printsName = "prints.json"
+    static let screenName = "screen.json"
+
+    /// Ties a remembered print to one speaker of one meeting (stable across folder renames).
+    static func source(_ info: MeetingInfo, voice: Int) -> String {
+        "\(Int(info.startedAt.timeIntervalSince1970))#\(voice)"
+    }
+
+    static func writePrints(_ prints: [Int: [Float]], to folder: URL) {
+        let url = folder.appendingPathComponent(printsName)
+        guard !prints.isEmpty else { try? FileManager.default.removeItem(at: url); return }
+        let byKey = Dictionary(uniqueKeysWithValues: prints.map { (String($0.key), $0.value) })
+        try? JSONEncoder().encode(byKey).write(to: url, options: .atomic)
+    }
+
+    static func readPrints(_ folder: URL) -> [Int: [Float]] {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(printsName)),
+              let byKey = try? JSONDecoder().decode([String: [Float]].self, from: data) else { return [:] }
+        return Dictionary(byKey.compactMap { k, v in Int(k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    static func writeSightings(_ s: [ScreenSighting], to folder: URL) {
+        guard !s.isEmpty else { return }
+        try? JSONEncoder().encode(s).write(to: folder.appendingPathComponent(screenName), options: .atomic)
+    }
+
+    static func readSightings(_ folder: URL) -> [ScreenSighting] {
+        (try? Data(contentsOf: folder.appendingPathComponent(screenName))).flatMap { try? JSONDecoder().decode([ScreenSighting].self, from: $0) } ?? []
+    }
+}

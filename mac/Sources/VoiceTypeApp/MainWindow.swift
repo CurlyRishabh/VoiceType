@@ -713,6 +713,9 @@ struct SettingsPane: View {
     @AppStorage(Key.meetingSpeakers) var meetingSpeakers = true
     @AppStorage(Key.meetingHideFromCapture) var meetingHideFromCapture = true
     @AppStorage(Key.meetingEchoFilter) var meetingEchoFilter = true
+    @AppStorage(Key.meetingRememberVoices) var meetingRememberVoices = true
+    @AppStorage(Key.meetingScreenNames) var meetingScreenNames = true
+    @ObservedObject private var voiceStore = VoiceStore.shared
 
     private struct Issue: Identifiable {
         let id: String
@@ -948,6 +951,39 @@ struct SettingsPane: View {
                     Text("Tell the other speakers apart")
                     Text("After the transcript is ready, “Others” becomes Speaker 1, Speaker 2… by voice (on this Mac, a few seconds per minute of their speech). Right-click a name to rename.")
                         .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Toggle(isOn: $meetingScreenNames) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Names from the Teams or Slack window")
+                    Text("While you record, VoiceType reads who Teams or a Slack huddle marks as speaking (names only, through Accessibility) and puts those names on the lines.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .disabled(!meetingSpeakers)
+            Toggle(isOn: $meetingRememberVoices) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Remember voices")
+                    Text("When you name a speaker, VoiceType keeps a voice print on this Mac and names that person in later meetings. Prints never leave this Mac.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .disabled(!meetingSpeakers)
+            if !voiceStore.voices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Remembered voices").font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Button("Forget all") { voiceStore.forgetAll() }
+                    }
+                    ForEach(voiceStore.voices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { v in
+                        HStack {
+                            Text(v.name)
+                            Text("\(v.prints.count) \(v.prints.count == 1 ? "meeting" : "meetings")").font(.caption).foregroundColor(.secondary)
+                            Spacer()
+                            Button("Forget") { voiceStore.forget(v.id) }.buttonStyle(.borderless)
+                        }
+                    }
                 }
             }
             Picker(selection: $meetingAudioDays) {

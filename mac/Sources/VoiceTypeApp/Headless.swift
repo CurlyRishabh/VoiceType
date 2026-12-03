@@ -209,6 +209,13 @@ enum Headless {
             let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt(), cleanup: MeetingCleanup(script: script),
                                                 vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish)
             let pipeline = try MeetingPipeline(config: config, speech: speech, startHostTime: nil)
+            if speed != nil { // fed in real time: show the live drafts too
+                let fedAt = Date()
+                pipeline.onDraft = { ch, d in
+                    print(String(format: "DRAFT\t%.1fs\t%@\t%@", Date().timeIntervalSince(fedAt), ch.rawValue, d?.text ?? "(cleared)"))
+                }
+                pipeline.startDrafts()
+            }
             let block = sampleRate / 4
             let length = max(mic.count, system.count)
             let fed = Date()
@@ -227,6 +234,7 @@ enum Headless {
             let finished = MeetingPipeline.write(outcome, info: info, folder: folder, echoFilter: echo, keepAudio: true, stoppedAt: stopped)
             let total = Date().timeIntervalSince(fed)
             let t0 = Date()
+            AppSettings.registerDefaults()
             let voices = MeetingSpeakers.identify(folder: folder)?.speakers ?? 0
             let speakerSeconds = Date().timeIntervalSince(t0)
             print((try? String(contentsOf: folder.appendingPathComponent(MeetingFiles.transcriptMarkdown), encoding: .utf8)) ?? "(no transcript.md)")

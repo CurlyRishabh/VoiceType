@@ -216,6 +216,23 @@ public enum EchoFilter {
         isEcho(words(mine), heard: words(theirs), lines: [words(theirs)])
     }
 
+    /// `mine` without the runs of `run` words in a row that the others also said (what the mic
+    /// heard from the speakers). For the live draft, where whole lines can't be judged yet.
+    public static func stripEcho(_ mine: String, heard: String) -> String {
+        let theirs = words(heard)
+        let tokens = mine.split(whereSeparator: \.isWhitespace).map(String.init)
+        let norm = tokens.map { words($0).joined() }
+        let idx = norm.indices.filter { !norm[$0].isEmpty }
+        guard theirs.count >= run, idx.count >= run else { return mine }
+        let runs = Set((0...(theirs.count - run)).map { theirs[$0..<($0 + run)].joined(separator: " ") })
+        var drop = Set<Int>()
+        for i in 0...(idx.count - run) where runs.contains(idx[i..<(i + run)].map { norm[$0] }.joined(separator: " ")) {
+            for k in i..<(i + run) { drop.insert(idx[k]) }
+        }
+        guard !drop.isEmpty else { return mine }
+        return tokens.indices.filter { !drop.contains($0) }.map { tokens[$0] }.joined(separator: " ")
+    }
+
     static func words(_ text: String) -> [String] {
         let lowered = text.lowercased().replacingOccurrences(of: "’", with: "'")
         return lowered.split { !($0.isLetter || $0.isNumber || $0 == "'") }.map(String.init)

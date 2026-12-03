@@ -112,6 +112,13 @@ final class MeetingStore: ObservableObject {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         info.speakerNames[String(voice)] = n.isEmpty ? nil : n
         try? MeetingFiles.writeInfo(info, to: e.folder)
+        // Remember this voice under the new name (or forget it when the name is cleared).
+        let source = MeetingVoiceFiles.source(info, voice: voice)
+        if n.isEmpty {
+            VoiceStore.shared.forget(source: source)
+        } else if UserDefaults.standard.bool(forKey: Key.meetingRememberVoices), let print = MeetingVoiceFiles.readPrints(e.folder)[voice] {
+            VoiceStore.shared.remember(name: n, vector: print, source: source)
+        }
         if info.status.hasTranscript { try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(e.folder), info: info, to: e.folder) }
         refresh()
     }
@@ -181,6 +188,15 @@ final class MeetingController: ObservableObject {
     @Published private(set) var liveSegments: [TranscriptSegment] = [] { didSet { updateLiveLines() } }
     /// liveSegments (echo removed) and notes as transcript lines, rebuilt only when either changes.
     @Published private(set) var liveLines: [TranscriptLine] = []
+    /// What each channel seems to be saying right now, before its final text (live view).
+    @Published private(set) var liveDrafts: [MeetingChannel: MeetingPipeline.Draft] = [:]
+    /// Live names for Others segments (by start time): from the call app's screen or a remembered voice.
+    private var liveNames: [Double: String] = [:]
+    private var screen: CallScreenWatcher?
+    private var sightings: [ScreenSighting] = []
+    private let voiceQueue = DispatchQueue(label: "meeting-live-voices", qos: .utility)
+    /// `voiceQueue` only.
+    private var livePrinter: SherpaVoicePrinter?
     /// The note being typed in the live view (kept here so wrapping up doesn't discard it).
     @Published var noteDraft = ""
     /// Last time the others were clearly audible (uptime), so a call isn't treated as over while they talk.
@@ -315,6 +331,7 @@ final class MeetingController: ObservableObject {
             return
         }
         wire(pipeline)
+        pipeline.draftsPaused = { [weak speech] in speech?.isRecording() ?? false }
         let mic = MicCapture(), system = SystemAudioCapture()
         wire(mic, .me, pipeline)
         wire(system, .others, pipeline)
@@ -325,6 +342,22 @@ final class MeetingController: ObservableObject {
         self.info = info
 
         startUptime = ProcessInfo.processInfo.systemUptime
+        liveDrafts = [:]
+        liveNames = [:]
+        sightings = []
+        pipeline.startDrafts()
+        if speakersOn, UserDefaults.standard.bool(forKey: Key.meetingScreenNames) {
+            let watcher = CallScreenWatcher(startUptime: startUptime)
+            watcher.onSighting = { [weak self, weak watcher] s in
+                DispatchQueue.main.async {
+                    guard let self, let watcher, self.screen === watcher else { return }
+                    self.sightings.append(s)
+                    self.nameLiveSegmentsFromScreen()
+                }
+            }
+            watcher.start()
+            screen = watcher
+        }
         elapsed = 0
         words = 0
         title = info.title
@@ -394,7 +427,14 @@ final class MeetingController: ObservableObject {
         p.onSegments = { [weak self, weak p] new in
             DispatchQueue.main.async {
                 guard let self, let p, self.pipeline === p else { return }
+                self.nameLive(new)
                 self.liveSegments.append(contentsOf: new)
+            }
+        }
+        p.onDraft = { [weak self, weak p] ch, draft in
+            DispatchQueue.main.async {
+                guard let self, let p, self.pipeline === p else { return }
+                self.liveDrafts[ch] = draft
             }
         }
         p.onSilence = { [weak self] ch, state in DispatchQueue.main.async { self?.silence(ch, state) } }
@@ -490,6 +530,11 @@ final class MeetingController: ObservableObject {
         system = nil
         pipeline?.finish { _ in } // seals and closes the files
         pipeline = nil
+        _ = screen?.stop()
+        screen = nil
+        liveDrafts = [:]
+        liveNames = [:]
+        sightings = []
         if let folder { try? FileManager.default.removeItem(at: folder) }
         folder = nil
         info = nil
@@ -592,6 +637,11 @@ final class MeetingController: ObservableObject {
         mic = nil
         system = nil
         let stoppedAt = Date()
+        if let screen {
+            MeetingVoiceFiles.writeSightings(screen.stop(), to: folder)
+            self.screen = nil
+        }
+        liveDrafts = [:]
         info.status = .transcribing
         info.stopReason = reason
         info.endedAt = stoppedAt
@@ -630,6 +680,9 @@ final class MeetingController: ObservableObject {
         }
         pipeline = nil
         liveSegments = []
+        liveNames = [:]
+        sightings = []
+        liveDrafts = [:]
         notes = []
         startedForCall = false
         self.info = nil
@@ -917,8 +970,103 @@ final class MeetingController: ObservableObject {
     // MARK: helpers
 
     private func updateLiveLines() {
-        let segs = UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) ? EchoFilter.apply(liveSegments).segments : liveSegments
-        liveLines = MeetingTranscript.lines(segs, notes: notes)
+        var segs = UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) ? EchoFilter.apply(liveSegments).segments : liveSegments
+        // Named Others lines get a provisional voice number per name (the real ones come after Stop).
+        var order: [String: Int] = [:]
+        for i in segs.indices where segs[i].channel == .others {
+            guard let n = liveNames[segs[i].start] else { continue }
+            if order[n] == nil { order[n] = order.count + 1 }
+            segs[i].voice = order[n]
+        }
+        let names = Dictionary(uniqueKeysWithValues: order.map { ($0.value, $0.key) })
+        liveLines = MeetingTranscript.lines(segs, notes: notes, names: names)
+    }
+
+    /// The drafts to show, in time order, with their labels. Without headphones the mic also hears
+    /// the others: those words come off the Me draft (the echo filter does the same for lines).
+    var visibleDrafts: [(channel: MeetingChannel, label: String, draft: MeetingPipeline.Draft)] {
+        var out: [(channel: MeetingChannel, label: String, draft: MeetingPipeline.Draft)] = []
+        if let d = liveDrafts[.others] { out.append((.others, liveDraftName(d) ?? "Others", d)) }
+        if var d = liveDrafts[.me] {
+            if UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) {
+                var heard = liveDrafts[.others]?.text ?? ""
+                for s in liveSegments.reversed() {
+                    if s.end < d.start - 2 { break }
+                    if s.channel == .others { heard = s.text + " " + heard }
+                }
+                let mine = EchoFilter.stripEcho(d.text, heard: heard).trimmingCharacters(in: .whitespaces)
+                d = MeetingPipeline.Draft(start: d.start, end: d.end, text: mine)
+            }
+            if MeetingTranscript.wordCount(d.text) > 0 { out.append((.me, "Me", d)) }
+        }
+        return out.sorted { $0.draft.start < $1.draft.start }
+    }
+
+    /// The live name a draft of the others would get: the screen's current speaker.
+    func liveDraftName(_ draft: MeetingPipeline.Draft) -> String? {
+        ScreenSpeakers.name(during: draft.start...draft.end, sightings: recentSightings(since: draft.start))
+    }
+
+    private func recentSightings(since t: Double) -> [ScreenSighting] {
+        var out: [ScreenSighting] = []
+        for s in sightings.reversed() {
+            if s.at < t - ScreenSpeakers.tolerance - 1 { break }
+            out.append(s)
+        }
+        return out
+    }
+
+    /// New final Others segments: a name from the screen now, else (in the background) a
+    /// remembered voice. Provisional: the full analysis after Stop decides.
+    private func nameLive(_ new: [TranscriptSegment]) {
+        let others = new.filter { $0.channel == .others }
+        guard !others.isEmpty else { return }
+        var unnamed: [TranscriptSegment] = []
+        for s in others {
+            if let n = ScreenSpeakers.name(during: s.start...s.end, sightings: recentSightings(since: s.start)) {
+                liveNames[s.start] = n
+            } else {
+                unnamed.append(s)
+            }
+        }
+        guard UserDefaults.standard.bool(forKey: Key.meetingRememberVoices), let folder, let models = MeetingSpeakers.models else { return }
+        let library = VoiceStore.shared.library
+        guard !library.voices.isEmpty else { return }
+        let candidates = unnamed.filter { $0.end - $0.start >= 1.5 }
+        guard !candidates.isEmpty else { return }
+        let wav = folder.appendingPathComponent(MeetingChannel.others.fileName)
+        let meeting = currentID
+        voiceQueue.async { [weak self] in
+            guard let self else { return }
+            if self.livePrinter == nil { self.livePrinter = SherpaVoicePrinter(model: models.embedding) }
+            guard let printer = self.livePrinter, let reader = WavReader(url: wav) else { return }
+            var found: [Double: String] = [:]
+            for s in candidates {
+                let audio = reader.read(Int(s.start * Double(sampleRate))..<Int(s.end * Double(sampleRate)))
+                guard let p = printer.print(audio), let m = library.match([0: p])[0] else { continue }
+                found[s.start] = m.name
+            }
+            guard !found.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard self.currentID == meeting else { return }
+                for (k, v) in found where self.liveNames[k] == nil { self.liveNames[k] = v }
+                self.updateLiveLines()
+            }
+        }
+    }
+
+    /// A new sighting may name Others lines that came in just before it.
+    private func nameLiveSegmentsFromScreen() {
+        guard let last = sightings.last else { return }
+        var changed = false
+        for s in liveSegments.reversed() {
+            if s.end < last.at - 15 { break }
+            guard s.channel == .others, liveNames[s.start] == nil,
+                  let n = ScreenSpeakers.name(during: s.start...s.end, sightings: recentSightings(since: s.start)) else { continue }
+            liveNames[s.start] = n
+            changed = true
+        }
+        if changed { updateLiveLines() }
     }
 
     /// Seconds since the others were last heard (infinite before they ever were).

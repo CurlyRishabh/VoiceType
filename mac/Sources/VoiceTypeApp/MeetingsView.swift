@@ -447,6 +447,7 @@ private struct LiveTranscript: View {
 
     var body: some View {
         let lines = meetings.liveLines
+        let drafts = meetings.visibleDrafts
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if meetings.phase == .finishing {
@@ -454,15 +455,15 @@ private struct LiveTranscript: View {
                     Text("Wrapping up: the last few seconds are being transcribed").font(.system(size: 12)).foregroundColor(.secondary)
                 } else {
                     Circle().fill(Color.red).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text("Live · a few seconds behind").font(.system(size: 12)).foregroundColor(.secondary)
+                    Text("Live").font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 Spacer()
                 Toggle("Follow", isOn: $ui.follow).toggleStyle(.checkbox).font(.system(size: 12))
             }
-            if lines.isEmpty {
+            if lines.isEmpty && drafts.isEmpty {
                 VStack(spacing: 6) {
                     Text("Listening…").font(.system(size: 15, weight: .semibold))
-                    Text("Lines appear here a few seconds after each sentence.").font(.system(size: 13)).foregroundColor(.secondary)
+                    Text("Words appear here as people talk; grey text is still being heard.").font(.system(size: 13)).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -470,6 +471,9 @@ private struct LiveTranscript: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(lines) { LineRow(line: $0, highlight: .none).id($0.id) }
+                            ForEach(drafts, id: \.channel) { d in
+                                DraftRow(label: d.label, channel: d.channel, draft: d.draft)
+                            }
                             Color.clear.frame(height: 1).id(-1)
                         }
                         .padding(.bottom, 8)
@@ -478,11 +482,39 @@ private struct LiveTranscript: View {
                     .onChange(of: meetings.liveSegments.count + meetings.notes.count) { _, _ in
                         if ui.follow { withAnimation { proxy.scrollTo(-1, anchor: .bottom) } }
                     }
+                    .onChange(of: drafts.map(\.draft.text).joined()) { _, _ in
+                        if ui.follow { proxy.scrollTo(-1, anchor: .bottom) }
+                    }
                     .onAppear { proxy.scrollTo(-1, anchor: .bottom) }
                 }
             }
             LiveNoteField(meetings: meetings)
         }
+    }
+}
+
+/// Speech still being heard: grey, replaced by the final line once its part is transcribed.
+private struct DraftRow: View {
+    let label: String
+    let channel: MeetingChannel
+    let draft: MeetingPipeline.Draft
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(MeetingTranscript.timestamp(draft.start))
+                .font(.system(size: 11).monospacedDigit()).foregroundColor(.secondary)
+                .frame(width: 58, alignment: .leading)
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .frame(width: label.count > 6 ? 78 : 48, alignment: .leading)
+            Text(draft.text + " …").font(.system(size: 14)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label), still hearing: \(draft.text)")
     }
 }
 

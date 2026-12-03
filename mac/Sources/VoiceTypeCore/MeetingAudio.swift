@@ -196,6 +196,9 @@ public struct LiveChunker: Sendable {
 
     public init(maxChunk: Int = AudioChunker.maxChunk) { self.maxChunk = maxChunk }
 
+    /// The chunk still open (speech not yet sent for decoding), for the live draft.
+    public var open: Range<Int>? { current }
+
     /// A finished VAD segment. Returns the chunks it closes.
     public mutating func add(_ s: Segment) -> [ChunkPlan] {
         let r = max(0, s.start - AudioChunker.pad)..<(s.end + AudioChunker.pad)

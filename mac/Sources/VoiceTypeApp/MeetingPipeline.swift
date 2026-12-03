@@ -46,6 +46,25 @@ final class MeetingPipeline {
     /// Audio could not be written (disk full?): the meeting must stop. Once.
     var onWriteFailure: ((MeetingChannel, String) -> Void)?
 
+    /// Live draft: what the speech not yet transcribed for good says so far, redone about once a
+    /// second while someone talks, and replaced by the final text when its chunk is decoded.
+    struct Draft: Equatable {
+        let start: Double
+        let end: Double
+        let text: String
+    }
+    /// nil clears the channel's draft.
+    var onDraft: ((MeetingChannel, Draft?) -> Void)?
+    /// A dictation is being recorded: drafts wait (it needs the speech model next).
+    var draftsPaused: () -> Bool = { false }
+    private var draftTimer: DispatchSourceTimer?
+    // `jobs` queue only.
+    private var draftShown: [MeetingChannel: Int] = [:]
+    private var draftHeard: [MeetingChannel: Int] = [:]
+    private var draftGeneration: [MeetingChannel: Int] = [:]
+    private var draftTurn = 0
+    static let draftEvery = 0.8
+
     let config: Config
     private let speech: SpeechHost
     private let pipes: [MeetingChannel: Pipe]
@@ -123,6 +142,9 @@ final class MeetingPipeline {
         let group = DispatchGroup()
         for pipe in pipes.values { group.enter(); pipe.finish { group.leave() } }
         group.notify(queue: jobs) {
+            self.draftTimer?.cancel()
+            self.draftTimer = nil
+            for ch in MeetingChannel.allCases where self.draftShown[ch] != nil { self.clearDraft(ch) }
             self.finishing = true
             self.whenDone = completion
             self.checkDone()
@@ -138,11 +160,84 @@ final class MeetingPipeline {
         }
     }
 
-    private func reader(_ job: Job) -> WavReader? {
-        if let r = readers[job.channel] { return r }
-        let r = WavReader(url: job.file)
-        readers[job.channel] = r
+    private func reader(_ job: Job) -> WavReader? { reader(job.channel, job.file) }
+
+    private func reader(_ channel: MeetingChannel, _ file: URL) -> WavReader? {
+        if let r = readers[channel] { return r }
+        let r = WavReader(url: file)
+        readers[channel] = r
         return r
+    }
+
+    // MARK: live drafts
+
+    /// Live meetings only (not recovery or headless). Not for sherpa-onnx Whisper (8 s budget).
+    func startDrafts() {
+        guard !config.tokenBudget, draftTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: jobs)
+        t.schedule(deadline: .now() + Self.draftEvery, repeating: Self.draftEvery, leeway: .milliseconds(100))
+        t.setEventHandler { [weak self] in self?.draftTick() }
+        t.resume()
+        draftTimer = t
+    }
+
+    /// Final chunks always go first; a draft is made only when nothing else waits for the model.
+    private func draftTick() {
+        guard !finishing, !busy, pending.isEmpty, !draftsPaused() else { return }
+        let channels = MeetingChannel.allCases
+        for k in 0..<channels.count {
+            let ch = channels[(draftTurn + k) % channels.count]
+            guard let pipe = pipes[ch] else { continue }
+            guard let r = pipe.draftRange() else {
+                if draftShown[ch] != nil { clearDraft(ch) }
+                continue
+            }
+            // Something new to hear (half a second), and enough to say something.
+            guard r.count >= sampleRate * 3 / 4, r.upperBound - (draftHeard[ch] ?? 0) >= sampleRate / 2 else { continue }
+            draftTurn = (draftTurn + k + 1) % channels.count
+            decodeDraft(ch, r, file: pipe.file)
+            return
+        }
+    }
+
+    private func decodeDraft(_ ch: MeetingChannel, _ r: Range<Int>, file: URL) {
+        draftHeard[ch] = r.upperBound
+        let samples = reader(ch, file)?.read(r) ?? []
+        guard samples.count > sampleRate / 2, !AudioLevel.isNearSilent(samples) else { return }
+        busy = true
+        let generation = draftGeneration[ch, default: 0]
+        let start = Double(r.lowerBound) / Double(sampleRate), end = Double(r.upperBound) / Double(sampleRate)
+        speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt) { [weak self] result in
+            guard let self else { return }
+            self.jobs.async {
+                self.busy = false
+                if case .success(let t) = result, !self.finishing, self.draftGeneration[ch, default: 0] == generation {
+                    let (kept, _) = MeetingTextFilter.clean(t.segments, speechMillis: samples.count * 1000 / sampleRate,
+                                                            previous: nil, start: start, end: end)
+                    let raw = kept.map(\.text).joined(separator: " ")
+                    let text = raw.isEmpty ? "" : self.config.cleanup.clean(raw, previous: self.lastClean[ch])
+                    if text.isEmpty {
+                        if self.draftShown[ch] != nil { self.clearDraft(ch, keepHeard: true) }
+                    } else {
+                        self.draftShown[ch] = r.lowerBound
+                        self.onDraft?(ch, Draft(start: start, end: end, text: text))
+                    }
+                }
+                self.pump()
+            }
+        }
+    }
+
+    /// A final chunk of `ch` is in (or failed): a draft it covers goes, and later drafts start afresh.
+    private func finalArrived(_ job: Job) {
+        draftGeneration[job.channel, default: 0] += 1
+        if let shown = draftShown[job.channel], shown < job.plan.range.upperBound { clearDraft(job.channel) }
+    }
+
+    private func clearDraft(_ ch: MeetingChannel, keepHeard: Bool = false) {
+        draftShown[ch] = nil
+        if !keepHeard { draftHeard[ch] = nil }
+        onDraft?(ch, nil)
     }
 
     private func pump() {
@@ -169,8 +264,8 @@ final class MeetingPipeline {
             self.jobs.async {
                 self.busy = false
                 switch result {
-                case .success(let r): self.add(r, job)
-                case .failure(let e): self.failedChunk(job, e)
+                case .success(let r): self.add(r, job); self.finalArrived(job)
+                case .failure(let e): self.failedChunk(job, e); self.finalArrived(job)
                 }
                 self.pump()
             }
@@ -301,6 +396,9 @@ private final class Pipe {
     /// Finished, or the disk refused audio: nothing more goes in.
     private var sealed = false
     private(set) var speechSamples = 0
+    /// Live draft: where the speech going on now began, and the end of the last chunk sent.
+    private var speechStart: Int?
+    private var sentUpTo = 0
     private static let zeros = [Float](repeating: 0, count: sampleRate)
 
     init(channel: MeetingChannel, file: URL, writer: WavWriter?, vad: SherpaVAD, maxChunk: Int, startHostTime: UInt64?) {
@@ -377,6 +475,11 @@ private final class Pipe {
     private func analyze(_ samples: [Float]) {
         position += samples.count
         vad.accept(samples)
+        if vad.isSpeech {
+            if speechStart == nil { speechStart = max(0, position - samples.count - LiveChunker.lookback) }
+        } else {
+            speechStart = nil
+        }
         var plans: [ChunkPlan] = []
         for seg in vad.drain() {
             speechSamples += seg.length
@@ -386,8 +489,22 @@ private final class Pipe {
         send(plans)
     }
 
+    /// Audio not yet sent for decoding: the open chunk and the speech going on now (live draft).
+    /// At most the last `maxChunk` samples. Nil when nobody is talking and nothing is open.
+    func draftRange() -> Range<Int>? {
+        queue.sync {
+            guard !sealed else { return nil }
+            let lower = chunker.open?.lowerBound ?? speechStart
+            guard var lo = lower else { return nil }
+            let hi = speechStart != nil ? position : (chunker.open?.upperBound ?? position)
+            lo = max(lo, sentUpTo, hi - chunker.maxChunk)
+            return hi > lo ? lo..<hi : nil
+        }
+    }
+
     private func send(_ plans: [ChunkPlan]) {
         guard !plans.isEmpty else { return }
+        sentUpTo = max(sentUpTo, plans.map(\.range.upperBound).max() ?? 0)
         onChunks?(plans.map { MeetingPipeline.Job(channel: channel, plan: $0, file: file) })
     }
 
