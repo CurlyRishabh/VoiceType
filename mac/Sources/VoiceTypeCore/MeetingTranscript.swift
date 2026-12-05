@@ -75,6 +75,11 @@ public struct TranscriptLine: Equatable, Sendable, Identifiable {
 
     /// "Me", "Others", "Speaker 2" (or the name given to them) or "My note".
     public var label: String { isNote ? "My note" : name ?? channel.label }
+
+    public init(id: Int, start: Double, end: Double, channel: MeetingChannel, text: String, isNote: Bool = false, voice: Int? = nil, name: String? = nil) {
+        self.id = id; self.start = start; self.end = end; self.channel = channel; self.text = text
+        self.isNote = isNote; self.voice = voice; self.name = name
+    }
 }
 
 /// A note typed while the meeting runs (or later), at `at` seconds into the meeting.
@@ -203,12 +208,17 @@ public enum EchoFilter {
         guard !mine.isEmpty else { return false }
         if mine.count < minWords { return lines.contains(mine) }
         guard heard.count >= run else { return false }
-        let runs = Set((0...(heard.count - run)).map { heard[$0..<($0 + run)].joined(separator: " ") })
+        let runs = runs(heard)
         var covered = [Bool](repeating: false, count: mine.count)
         for i in 0...(mine.count - run) where runs.contains(mine[i..<(i + run)].joined(separator: " ")) {
             for k in i..<(i + run) { covered[k] = true }
         }
         return Double(covered.filter { $0 }.count) / Double(mine.count) >= threshold
+    }
+
+    /// Every `run` words in a row of `w`, joined (callers check `w.count >= run`).
+    private static func runs(_ w: [String]) -> Set<String> {
+        Set((0...(w.count - run)).map { w[$0..<($0 + run)].joined(separator: " ") })
     }
 
     /// Convenience for tests and callers with plain text: `theirs` is taken as said during `mine`.
@@ -225,7 +235,7 @@ public enum EchoFilter {
         let norm = tokens.map { words($0).joined() }
         let idx = norm.indices.filter { !norm[$0].isEmpty }
         guard theirs.count >= run, idx.count >= run else { return mine }
-        let runs = Set((0...(theirs.count - run)).map { theirs[$0..<($0 + run)].joined(separator: " ") })
+        let runs = runs(theirs)
         var drop = Set<Int>()
         for i in 0...(idx.count - run) where runs.contains(idx[i..<(i + run)].map { norm[$0] }.joined(separator: " ")) {
             for k in i..<(i + run) { drop.insert(idx[k]) }

@@ -56,22 +56,23 @@ final class MeetingPipeline {
         let end: Double
         let text: String
     }
+    /// One channel's draft, `jobs` queue only. `shown`: where the shown draft starts (nil: none shown).
+    /// `heard`: the end of the audio last decoded. `generation`: bumped by each final chunk, so a
+    /// draft decoded before it is dropped. A long turn: the text up to `anchor` is kept as `prefix`,
+    /// and only the audio after it is decoded again (at most `draftMaxSeconds`), so one draft never
+    /// holds the model for long.
+    private struct DraftState {
+        var shown: Int?, shownAt: TimeInterval = 0, heard: Int?, generation = 0
+        var anchor: Int?, prefix = "", lastText = ""
+    }
     /// nil clears the channel's draft.
     var onDraft: ((MeetingChannel, Draft?) -> Void)?
     /// A dictation is being recorded: drafts wait (it needs the speech model next).
     var draftsPaused: () -> Bool = { false }
     private var draftTimer: DispatchSourceTimer?
     // `jobs` queue only.
-    private var draftShown: [MeetingChannel: Int] = [:]
-    private var draftHeard: [MeetingChannel: Int] = [:]
-    private var draftGeneration: [MeetingChannel: Int] = [:]
+    private var drafts: [MeetingChannel: DraftState] = [:]
     private var draftTurn = 0
-    /// A long turn: the text up to `draftAnchor` is kept as it was, and only the audio after it is
-    /// decoded again (at most `draftMaxSeconds`), so one draft never holds the model for long.
-    private var draftAnchor: [MeetingChannel: Int] = [:]
-    private var draftPrefix: [MeetingChannel: String] = [:]
-    private var draftLastText: [MeetingChannel: String] = [:]
-    private var draftShownAt: [MeetingChannel: TimeInterval] = [:]
     /// The language of each channel's last final chunk: drafts decode in it (no language pick each time).
     private var lastLanguage: [MeetingChannel: String] = [:]
     /// A slow draft decode spaces the next one out, so drafts use at most about half of the model's time.
@@ -163,7 +164,7 @@ final class MeetingPipeline {
         group.notify(queue: jobs) {
             self.draftTimer?.cancel()
             self.draftTimer = nil
-            for ch in MeetingChannel.allCases where self.draftShown[ch] != nil { self.clearDraft(ch) }
+            for ch in MeetingChannel.allCases where self.drafts[ch]?.shown != nil { self.clearDraft(ch) }
             self.finishing = true
             self.whenDone = completion
             self.checkDone()
@@ -178,8 +179,6 @@ final class MeetingPipeline {
             self.pump()
         }
     }
-
-    private func reader(_ job: Job) -> WavReader? { reader(job.channel, job.file) }
 
     private func reader(_ channel: MeetingChannel, _ file: URL) -> WavReader? {
         if let r = readers[channel] { return r }
@@ -214,21 +213,23 @@ final class MeetingPipeline {
             guard var r = pipe.draftRange() else {
                 // Normally the final chunk clears it (finalArrived); this only catches a draft left
                 // behind by speech too short to become a chunk.
-                if draftShown[ch] != nil, ProcessInfo.processInfo.systemUptime - (draftShownAt[ch] ?? 0) > 6 { clearDraft(ch) }
+                if let d = drafts[ch], d.shown != nil, ProcessInfo.processInfo.systemUptime - d.shownAt > 6 { clearDraft(ch) }
                 continue
             }
-            if let anchor = draftAnchor[ch] {
-                if r.lowerBound > anchor { draftAnchor[ch] = nil; draftPrefix[ch] = nil } // a new chunk began
+            var d = drafts[ch, default: DraftState()]
+            if let anchor = d.anchor {
+                // A new chunk began, or the VAD trimmed the end back before the anchor: start afresh.
+                if r.lowerBound > anchor || anchor >= r.upperBound { d.anchor = nil; d.prefix = "" }
                 else { r = anchor..<r.upperBound }
             }
-            if r.count > Self.draftMaxSeconds * sampleRate, let heard = draftHeard[ch], heard > r.lowerBound, heard < r.upperBound,
-               let last = draftLastText[ch], !last.isEmpty {
-                draftPrefix[ch] = last
-                draftAnchor[ch] = heard
+            if r.count > Self.draftMaxSeconds * sampleRate, let heard = d.heard, heard > r.lowerBound, heard < r.upperBound, !d.lastText.isEmpty {
+                d.prefix = d.lastText
+                d.anchor = heard
                 r = heard..<r.upperBound
             }
+            drafts[ch] = d
             // Something new to hear, and enough to say something.
-            guard r.count >= sampleRate * 3 / 4, r.upperBound - (draftHeard[ch] ?? 0) >= Self.draftNewAudio else { continue }
+            guard r.count >= sampleRate * 3 / 4, r.upperBound - (d.heard ?? 0) >= Self.draftNewAudio else { continue }
             draftTurn = (draftTurn + k + 1) % channels.count
             decodeDraft(ch, r, file: pipe.file)
             return
@@ -236,13 +237,12 @@ final class MeetingPipeline {
     }
 
     private func decodeDraft(_ ch: MeetingChannel, _ r: Range<Int>, file: URL) {
-        draftHeard[ch] = r.upperBound
+        drafts[ch, default: DraftState()].heard = r.upperBound
         let samples = reader(ch, file)?.read(r) ?? []
         guard samples.count > sampleRate / 2, !AudioLevel.isNearSilent(samples) else { return }
         busy = true
-        let generation = draftGeneration[ch, default: 0]
-        let prefix = draftPrefix[ch] ?? ""
-        let shownFrom = draftShown[ch] ?? r.lowerBound
+        let d = drafts[ch, default: DraftState()]
+        let generation = d.generation, prefix = d.prefix, shownFrom = d.shown ?? r.lowerBound
         let start = Double(r.lowerBound) / Double(sampleRate), end = Double(r.upperBound) / Double(sampleRate)
         let began = ProcessInfo.processInfo.systemUptime
         speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt, draft: true, language: lastLanguage[ch]) { [weak self] result in
@@ -255,19 +255,19 @@ final class MeetingPipeline {
                     let took = Double(t.decodeMillis) / 1000
                     self.draftNotBefore = 2 * took > Self.draftEvery ? began + 2 * took : 0
                 }
-                if case .success(let t) = result, !self.finishing, self.draftGeneration[ch, default: 0] == generation {
+                if case .success(let t) = result, !self.finishing, self.drafts[ch]?.generation ?? 0 == generation {
                     let (kept, _) = MeetingTextFilter.clean(t.segments, speechMillis: samples.count * 1000 / sampleRate,
                                                             previous: nil, start: start, end: end)
                     let raw = kept.map(\.text).joined(separator: " ")
                     let text = raw.isEmpty ? "" : self.config.cleanup.clean(raw, previous: self.lastClean[ch])
                     let full = prefix.isEmpty ? text : text.isEmpty ? prefix : prefix + " " + text
                     if full.isEmpty {
-                        if self.draftShown[ch] != nil { self.clearDraft(ch, keepHeard: true) }
+                        if self.drafts[ch]?.shown != nil { self.clearDraft(ch, keepHeard: true) }
                     } else {
                         let from = min(shownFrom, r.lowerBound)
-                        self.draftShown[ch] = from
-                        self.draftShownAt[ch] = ProcessInfo.processInfo.systemUptime
-                        self.draftLastText[ch] = full
+                        self.drafts[ch, default: DraftState()].shown = from
+                        self.drafts[ch]?.shownAt = ProcessInfo.processInfo.systemUptime
+                        self.drafts[ch]?.lastText = full
                         self.onDraft?(ch, Draft(start: Double(from) / Double(sampleRate), end: end, text: full))
                     }
                 }
@@ -278,16 +278,14 @@ final class MeetingPipeline {
 
     /// A final chunk of `ch` is in (or failed): a draft it covers goes, and later drafts start afresh.
     private func finalArrived(_ job: Job) {
-        draftGeneration[job.channel, default: 0] += 1
-        if let shown = draftShown[job.channel], shown < job.plan.range.upperBound { clearDraft(job.channel) }
+        drafts[job.channel, default: DraftState()].generation += 1
+        if let shown = drafts[job.channel]?.shown, shown < job.plan.range.upperBound { clearDraft(job.channel) }
     }
 
+    /// Hides the draft and starts the next one afresh (the generation and, with `keepHeard`, how far it heard stay).
     private func clearDraft(_ ch: MeetingChannel, keepHeard: Bool = false) {
-        draftShown[ch] = nil
-        draftAnchor[ch] = nil
-        draftPrefix[ch] = nil
-        draftLastText[ch] = nil
-        if !keepHeard { draftHeard[ch] = nil }
+        let old = drafts[ch, default: DraftState()]
+        drafts[ch] = DraftState(heard: keepHeard ? old.heard : nil, generation: old.generation)
         onDraft?(ch, nil)
     }
 
@@ -295,7 +293,7 @@ final class MeetingPipeline {
         guard !busy else { return }
         var next: (Job, [Float])?
         while next == nil, let job = pending.popFirst() {
-            let samples = reader(job)?.read(job.plan.range) ?? []
+            let samples = reader(job.channel, job.file)?.read(job.plan.range) ?? []
             // Near-silent where the VAD heard speech: only room for Whisper to invent text.
             if !samples.isEmpty, !AudioLevel.isNearSilent(samples, speech: job.plan.speechInChunk) {
                 next = (job, samples)

@@ -31,7 +31,7 @@ final class Dictation {
 
     private(set) var state: State = .idle {
         didSet {
-            speech.dictating = state == .listening || state == .transcribing
+            speech.dictating.store(state == .listening || state == .transcribing, ordering: .relaxed)
             onState?(state)
         }
     }

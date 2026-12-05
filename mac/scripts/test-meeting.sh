@@ -158,7 +158,7 @@ if [[ $LIVE -eq 1 ]]; then
   # Real time, as in a call: grey text must show soon after the first words (0.5 s in).
   LIVE_OUT="$(run "$TMP/out-live" --speed 1)"
   FIRST="$(grep $'^DRAFT\t' <<<"$LIVE_OUT" | grep -v '(cleared)' | head -1 | cut -f2 | tr -d s || true)"
-  check "first grey text within 3.5 s" "$(yes_if awk -v t="${FIRST:-99}" 'BEGIN { exit !(t <= 3.5) }')" "${FIRST:-none}s"
+  check "first live line within 3.5 s" "$(yes_if awk -v t="${FIRST:-99}" 'BEGIN { exit !(t <= 3.5) }')" "${FIRST:-none}s"
   grep '^MEETING' <<<"$LIVE_OUT" | tr '\t' '\n' | grep -E '^(chunks|decode|drafts|draftDecode)=' | sed 's/^/info  live: /'
 fi
 echo "$TIMING" | tr '\t' '\n' | grep -E '^(engine|audio|speech|chunks|decode|RTF|speechRTF|tail|load|words|echoRemoved|drafts|draftDecode)=' | sed 's/^/info  /'

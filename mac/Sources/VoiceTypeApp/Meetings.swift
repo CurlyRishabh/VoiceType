@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import CoreAudio
 import Foundation
+import Synchronization
 import UserNotifications
 import VoiceTypeCore
 
@@ -112,13 +113,11 @@ final class MeetingStore: ObservableObject {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         info.speakerNames[String(voice)] = n.isEmpty ? nil : n
         try? MeetingFiles.writeInfo(info, to: e.folder)
-        // Remember this voice under the new name (or forget it when the name is cleared).
+        // The voice's print under the old name goes; it is remembered under the new one (not under a guess, "Priya?").
         let source = MeetingVoiceFiles.source(info, voice: voice)
-        if n.isEmpty {
-            VoiceStore.shared.forget(source: source)
-        } else if VoiceLibrary.isGuess(n) {
-            // Still a guess ("Priya?"): nothing to remember yet.
-        } else if UserDefaults.standard.bool(forKey: Key.meetingRememberVoices), let print = MeetingVoiceFiles.readPrints(e.folder)[voice] {
+        if !VoiceLibrary.isGuess(n) { VoiceStore.shared.forget(source: source) }
+        if !n.isEmpty, !VoiceLibrary.isGuess(n), UserDefaults.standard.bool(forKey: Key.meetingRememberVoices),
+           let print = MeetingVoiceFiles.readPrints(e.folder)[voice] {
             VoiceStore.shared.remember(name: n, vector: print, source: source)
         }
         if info.status.hasTranscript { try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(e.folder), info: info, to: e.folder) }
@@ -197,10 +196,12 @@ final class MeetingController: ObservableObject {
     private var screen: CallScreenWatcher?
     /// Every read of the call window (also the ones that saw nobody), saved to screen.json as it goes.
     private var sightings: [ScreenSighting] = []
-    /// Names stuck on the call screen (a chat line, not a speaking mark), lowercased; redone every few reads.
-    private var stuckNames = Set<String>()
-    /// Whether the live transcript is on screen (any thread): drafts are made only then.
-    private let liveView = LiveViewState()
+    /// Names that never name the others live, lowercased, redone every few reads: names stuck on the
+    /// call screen (a chat line, not a speaking mark) and yours (your tile lights up when you talk).
+    private var notOthers = Set<String>()
+    /// Live transcripts on screen (a count: a new one can appear before the old one goes) and whether
+    /// the main window is visible; read from the meeting's queue. Drafts are made only when both.
+    private let liveViews = Atomic<Int>(0), windowVisible = Atomic<Bool>(false)
     private let voiceQueue = DispatchQueue(label: "meeting-live-voices", qos: .utility)
     /// `voiceQueue` only.
     private var livePrinter: SherpaVoicePrinter?
@@ -338,8 +339,9 @@ final class MeetingController: ObservableObject {
             return
         }
         wire(pipeline)
-        let view = liveView
-        pipeline.draftsPaused = { [weak speech] in (speech?.dictating ?? false) || !view.visible }
+        pipeline.draftsPaused = { [weak self, weak speech] in
+            (speech?.dictating.load(ordering: .relaxed) ?? false) || !(self?.liveViewVisible ?? false)
+        }
         let mic = MicCapture(), system = SystemAudioCapture()
         wire(mic, .me, pipeline)
         wire(system, .others, pipeline)
@@ -350,10 +352,7 @@ final class MeetingController: ObservableObject {
         self.info = info
 
         startUptime = ProcessInfo.processInfo.systemUptime
-        liveDrafts = [:]
-        liveNames = [:]
-        sightings = []
-        stuckNames = []
+        resetLive()
         pipeline.startDrafts()
         if speakersOn, UserDefaults.standard.bool(forKey: Key.meetingScreenNames) {
             let watcher = CallScreenWatcher(startUptime: startUptime)
@@ -542,11 +541,7 @@ final class MeetingController: ObservableObject {
         pipeline = nil
         screen?.stop()
         screen = nil
-        voiceQueue.async { [weak self] in self?.livePrinter = nil }
-        liveDrafts = [:]
-        liveNames = [:]
-        sightings = []
-        stuckNames = []
+        resetLive()
         if let folder { try? FileManager.default.removeItem(at: folder) }
         folder = nil
         info = nil
@@ -694,12 +689,8 @@ final class MeetingController: ObservableObject {
             try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(folder), info: info, to: folder)
         }
         pipeline = nil
-        voiceQueue.async { [weak self] in self?.livePrinter = nil }
         liveSegments = []
-        liveNames = [:]
-        sightings = []
-        stuckNames = []
-        liveDrafts = [:]
+        resetLive()
         notes = []
         startedForCall = false
         self.info = nil
@@ -987,9 +978,21 @@ final class MeetingController: ObservableObject {
     // MARK: live view
 
     /// The live transcript appeared or went (another meeting or section picked).
-    func liveTranscriptShown(_ on: Bool) { liveView.shown(on) }
+    func liveTranscriptShown(_ on: Bool) {
+        if on || liveViews.load(ordering: .relaxed) > 0 { liveViews.add(on ? 1 : -1, ordering: .relaxed) } // main thread only
+    }
     /// The main window is on screen (not closed, minimised or fully covered).
-    func mainWindowVisible(_ on: Bool) { liveView.window = on }
+    func mainWindowVisible(_ on: Bool) { windowVisible.store(on, ordering: .relaxed) }
+    private var liveViewVisible: Bool { liveViews.load(ordering: .relaxed) > 0 && windowVisible.load(ordering: .relaxed) }
+
+    /// Clears the live view's state for the next meeting.
+    private func resetLive() {
+        liveDrafts = [:]
+        liveNames = [:]
+        sightings = []
+        notOthers = []
+        voiceQueue.async { [weak self] in self?.livePrinter = nil }
+    }
 
     // MARK: helpers
 
@@ -1033,17 +1036,16 @@ final class MeetingController: ObservableObject {
     static let draftWords = 30
 
     /// The live name a draft of the others would get: the screen's current speaker.
-    func liveDraftName(_ draft: MeetingPipeline.Draft) -> String? {
-        ScreenSpeakers.name(during: draft.start...draft.end, sightings: recentSightings(since: draft.start), exclude: stuckNames)
-    }
+    func liveDraftName(_ draft: MeetingPipeline.Draft) -> String? { screenName(draft.start, draft.end) }
 
-    private func recentSightings(since t: Double) -> [ScreenSighting] {
-        var out: [ScreenSighting] = []
+    /// The screen's speaker from `start` to `end`, from the newest reads only.
+    private func screenName(_ start: Double, _ end: Double) -> String? {
+        var recent: [ScreenSighting] = []
         for s in sightings.reversed() {
-            if s.at < t - ScreenSpeakers.tolerance - 1 { break }
-            out.append(s)
+            if s.at < start - ScreenSpeakers.tolerance - 1 { break }
+            recent.append(s)
         }
-        return out
+        return ScreenSpeakers.name(during: start...end, sightings: recent, exclude: notOthers)
     }
 
     /// New final Others segments: a name from the screen now, else (in the background) a
@@ -1053,7 +1055,7 @@ final class MeetingController: ObservableObject {
         guard !others.isEmpty else { return }
         var unnamed: [TranscriptSegment] = []
         for s in others {
-            if let n = ScreenSpeakers.name(during: s.start...s.end, sightings: recentSightings(since: s.start), exclude: stuckNames) {
+            if let n = screenName(s.start, s.end) {
                 liveNames[s.start] = n
             } else {
                 unnamed.append(s)
@@ -1086,15 +1088,16 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    /// Every 30 reads: screen.json on disk (a crash keeps the names), and the stuck names redone.
-    /// Only reads up to the others' newest final text count: later speech isn't transcribed yet,
-    /// so it would look like silence.
+    /// Every 30 reads: screen.json on disk (a crash keeps the names), and `notOthers` redone.
+    /// Only reads up to the others' newest final text count: their later speech isn't transcribed
+    /// yet, so it would look like silence (or like only Me talking).
     private func screenCheckpoint() {
         guard let folder else { return }
         MeetingVoiceFiles.writeSightings(sightings, to: folder)
         let others = liveSegments.filter { $0.channel == .others }
-        let upTo = others.map(\.end).max() ?? 0
-        stuckNames = ScreenSpeakers.stuckNames(sightings: sightings.filter { $0.at <= upTo }, others: others)
+        let othersEnd = others.map(\.end).max() ?? 0
+        let done = sightings.filter { $0.at <= othersEnd }
+        notOthers = ScreenSpeakers.stuckNames(sightings: done, others: others).union(ScreenSpeakers.myNames(sightings: done, segments: liveSegments))
     }
 
     /// A new sighting may name Others lines that came in just before it.
@@ -1103,8 +1106,7 @@ final class MeetingController: ObservableObject {
         var changed = false
         for s in liveSegments.reversed() {
             if s.end < last.at - 15 { break }
-            guard s.channel == .others, liveNames[s.start] == nil,
-                  let n = ScreenSpeakers.name(during: s.start...s.end, sightings: recentSightings(since: s.start), exclude: stuckNames) else { continue }
+            guard s.channel == .others, liveNames[s.start] == nil, let n = screenName(s.start, s.end) else { continue }
             liveNames[s.start] = n
             changed = true
         }
@@ -1122,18 +1124,4 @@ final class MeetingController: ObservableObject {
     }
 
     private func notice(_ n: Notice) { onNotice?(n) }
-}
-
-/// Whether the live transcript can be seen: read from the meeting's queue, set on the main thread.
-final class LiveViewState {
-    private let lock = NSLock()
-    /// A count, not a flag: when one live view replaces another, the new one can appear before the
-    /// old one goes.
-    private var shownCount = 0, windowFlag = false
-    func shown(_ on: Bool) { lock.lock(); shownCount = max(0, shownCount + (on ? 1 : -1)); lock.unlock() }
-    var window: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return windowFlag }
-        set { lock.lock(); windowFlag = newValue; lock.unlock() }
-    }
-    var visible: Bool { lock.lock(); defer { lock.unlock() }; return shownCount > 0 && windowFlag }
 }

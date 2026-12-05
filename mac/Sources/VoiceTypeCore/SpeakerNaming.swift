@@ -25,8 +25,6 @@ public struct KnownVoice: Codable, Equatable, Sendable, Identifiable {
     public var prints: [VoicePrint]
 
     public init(id: UUID = UUID(), name: String, prints: [VoicePrint]) { self.id = id; self.name = name; self.prints = prints }
-
-    public var updated: Date? { prints.map(\.added).max() }
 }
 
 /// The remembered voices (voices.json). Stays on this Mac.
@@ -57,8 +55,9 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey { case version, voices }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? 1
-        voices = (try? c.decodeIfPresent([KnownVoice].self, forKey: .voices)) ?? []
+        // `try`, not `try?`: one bad entry must fail the load (the file is moved aside), not read as no voices.
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        voices = try c.decodeIfPresent([KnownVoice].self, forKey: .voices) ?? []
     }
 
     /// Saves `vector` as `name`'s voice (same name, any capitals = same person). A print from the
@@ -93,17 +92,17 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
     /// Each speaker's remembered name, when one person is clearly closest. One name per speaker
     /// and one speaker per name (the best pair wins). Speakers are keyed as the caller likes.
     /// `short`: the prints come from short clips (live). `log`: best and second score per speaker.
-    public func match(_ speakers: [Int: [Float]], threshold: Float = threshold, margin: Float = margin, short: Bool = false,
+    public func match(_ speakers: [Int: [Float]], short: Bool = false,
                       log: ((Int, String, Float, Float) -> Void)? = nil) -> [Int: (name: String, score: Float)] {
         guard !voices.isEmpty else { return [:] }
-        let bar = (voices.count == 1 ? max(threshold, Self.soloThreshold) : threshold) + (short ? Self.shortExtra : 0)
+        let bar = (voices.count == 1 ? Self.soloThreshold : Self.threshold) + (short ? Self.shortExtra : 0)
         var pairs: [(speaker: Int, voice: Int, score: Float)] = []
         for (s, vec) in speakers where !vec.isEmpty {
             let scores = voices.indices.map { (voice: $0, score: Self.score(vec, voices[$0])) }.sorted { $0.score > $1.score }
             guard let best = scores.first else { continue }
             let second = scores.count > 1 ? scores[1].score : -1
             log?(s, voices[best.voice].name, best.score, second)
-            guard best.score >= bar, best.score - second >= margin else { continue }
+            guard best.score >= bar, best.score - second >= Self.margin else { continue }
             pairs.append((s, best.voice, best.score))
         }
         var out: [Int: (name: String, score: Float)] = [:]
@@ -184,6 +183,9 @@ public enum ScreenSpeakers {
         #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)"# + tail,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
+    /// Call-app states that follow a name after a comma.
+    private static let stateWords = #"\b(?:muted|unmuted|mic|microphone|video|camera|sharing|presenting|screen|hand|raised|pinned|spotlight(?:ed)?|host|organi[sz]er|presenter|guest|external)\b"#
+
     /// Words that are in sentences and buttons, not in people's names ("Thanks for", "Start").
     private static let notNameWords: Set<String> = [
         "the", "a", "to", "at", "for", "with", "about", "of", "in", "on", "is", "are", "was", "were", "be", "and", "or",
@@ -203,8 +205,15 @@ public enum ScreenSpeakers {
         for re in speakingPatterns {
             guard let m = re.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)),
                   let r = Range(m.range(at: 1), in: l) else { continue }
-            // "Priya Shah, muted, speaking" can't be right; keep only the part before other states.
-            let name = l[r].split(separator: ",").first.map(String.init) ?? String(l[r])
+            // "Priya Shah, muted, speaking": the name ends at the first comma. Only a lone surname
+            // keeps the part after it ("Shah, Priya (External)"), unless that part is a state ("Rahul, muted").
+            let parts = l[r].split(separator: ",")
+            var name = String(parts[0])
+            if parts.count > 1, parts[0].split(separator: " ").count == 1,
+               parts[1].replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
+                   .range(of: stateWords, options: [.regularExpression, .caseInsensitive]) == nil {
+                name += "," + parts[1]
+            }
             if let n = cleanName(name) { return n }
         }
         return nil
@@ -279,16 +288,9 @@ public enum ScreenSpeakers {
         }.keys)
     }
 
-    /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
-    /// gets the name the screen showed most while it spoke, when that is at least `minVotes`
-    /// sightings and over half of its votes; each name goes to one voice. `exclude`: you (your own
-    /// tile lights up when you talk).
-    public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting], exclude: Set<String> = []) -> [Int: String] {
-        let others = segments.filter { $0.channel == .others }
-        var excluded = Set(exclude.map { $0.lowercased() }).union(stuckNames(sightings: sightings, others: others))
-        let mine = segments.filter { $0.channel == .me }
-        // A name lit up mostly while only Me talked is you (your own tile): never a voice among the others.
-        let meCover = Coverage(mine), othersCover = Coverage(others)
+    /// Names lit up mostly while only Me talked: you (your own tile), never one of the others. Lowercased.
+    public static func myNames(sightings: [ScreenSighting], segments: [TranscriptSegment]) -> Set<String> {
+        let meCover = Coverage(segments.filter { $0.channel == .me }), othersCover = Coverage(segments.filter { $0.channel == .others })
         var side: [String: (me: Int, others: Int)] = [:]
         for s in sightings where s.names.count == 1 {
             let inMe = meCover.contains(s.at)
@@ -297,7 +299,15 @@ public enum ScreenSpeakers {
             if inMe && !inOthers { side[key, default: (0, 0)].me += 1 }
             if inOthers && !inMe { side[key, default: (0, 0)].others += 1 }
         }
-        for (name, c) in side where c.me >= 3 && c.me > c.others { excluded.insert(name) }
+        return Set(side.filter { $0.value.me >= 3 && $0.value.me > $0.value.others }.keys)
+    }
+
+    /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
+    /// gets the name the screen showed most while it spoke, when that is at least `minVotes`
+    /// sightings and over half of its votes; each name goes to one voice. Stuck names and yours never count.
+    public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting]) -> [Int: String] {
+        let others = segments.filter { $0.channel == .others }
+        let excluded = stuckNames(sightings: sightings, others: others).union(myNames(sightings: sightings, segments: segments))
         var votes: [Int: [String: Double]] = [:]
         for s in sightings where !s.names.isEmpty {
             let names = s.names.filter { !excluded.contains($0.lowercased()) }

@@ -91,6 +91,12 @@ import Testing
         #expect(back.voices.map(\.name) == ["Priya"])
         #expect(try JSONDecoder().decode(VoiceLibrary.self, from: Data("{}".utf8)).voices.isEmpty)
     }
+
+    /// One bad entry fails the load (the store then moves the file aside), never reads as "no voices".
+    @Test func badEntryFailsTheLoad() {
+        let json = #"{"version":1,"voices":[{"id":"not-a-uuid","name":"Priya","prints":[]}]}"#
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(VoiceLibrary.self, from: Data(json.utf8)) }
+    }
 }
 
 @Suite struct ScreenSpeakersTests {
@@ -152,9 +158,24 @@ import Testing
     }
 
     @Test func excludesMeAndOneNamePerVoice() {
-        let segs = [o(0, 10, nil)]
-        let s = (1...6).map { ScreenSighting(at: Double($0), names: ["Ganapathi"]) } + (1...4).map { ScreenSighting(at: Double($0), names: ["Priya"]) }
-        #expect(ScreenSpeakers.names(segments: segs, sightings: s, exclude: ["ganapathi"]) == [0: "Priya"])
+        let segs = [o(0, 10, nil), TranscriptSegment(start: 12, end: 20, channel: .me, text: "hi")]
+        // My tile: lit while only I talk (and twice while the others talk too).
+        let mine = (13...18).map { ScreenSighting(at: Double($0), names: ["Ganapathi"]) } + (1...2).map { ScreenSighting(at: Double($0), names: ["Ganapathi"]) }
+        let s = mine + (1...6).map { ScreenSighting(at: Double($0) + 0.5, names: ["Priya"]) }
+        #expect(ScreenSpeakers.myNames(sightings: s, segments: segs) == ["ganapathi"])
+        #expect(ScreenSpeakers.names(segments: segs, sightings: s) == [0: "Priya"])
+    }
+
+    @Test func surnameFirstNamesStayWhole() {
+        #expect(ScreenSpeakers.speakingName(in: "Shah, Priya is speaking") == "Shah, Priya")
+        #expect(ScreenSpeakers.speakingName(in: "Shah, Priya, speaking") == "Shah, Priya")
+        #expect(ScreenSpeakers.speakingName(in: "Speaking: Shah, Priya") == "Shah, Priya")
+        #expect(ScreenSpeakers.speakingName(in: "Priya Shah, muted, speaking") == "Priya Shah")
+        #expect(ScreenSpeakers.speakingName(in: "Shah, Priya, video on, speaking") == "Shah, Priya")
+        #expect(ScreenSpeakers.speakingName(in: "Shah, Priya (External), speaking") == "Shah, Priya")
+        #expect(ScreenSpeakers.speakingName(in: "Rahul, muted, speaking") == "Rahul")
+        #expect(ScreenSpeakers.speakingName(in: "Priya Shah, attendee, is speaking") == "Priya Shah")
+        #expect(ScreenSpeakers.speakingName(in: "Speaking: Priya Shah, Raj Kumar") == "Priya Shah")
     }
 
     @Test func liveNameNeedsOnePerson() {
