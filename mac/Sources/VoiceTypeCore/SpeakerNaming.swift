@@ -169,8 +169,9 @@ public enum ScreenSpeakers {
         let notNames: Set<String> = ["you", "me", "someone", "everyone", "nobody", "no one", "speaker", "unknown", "participant", "participants",
                                      "people", "mic", "microphone", "audio", "video", "huddle", "call", "meeting"]
         guard !notNames.contains(lower), !lower.hasPrefix("you ") else { return nil }
-        let parts = lower.replacingOccurrences(of: "’", with: "'").split(separator: " ").map(String.init)
-        guard !parts.contains(where: { notNameWords.contains($0) }) else { return nil }
+        // A sentence word in lowercase ("Thanks for"): not a name. Capitalised ("He Wei"): may be one.
+        let parts = s.replacingOccurrences(of: "’", with: "'").split(separator: " ").map(String.init)
+        guard !parts.contains(where: { $0 == $0.lowercased() && notNameWords.contains($0) }) else { return nil }
         return s
     }
 
@@ -222,12 +223,12 @@ public enum ScreenSpeakers {
         return Double(best.value) / Double(total) >= 0.6 ? best.key : nil
     }
 
-    /// Times covered by `segments` (within `tolerance`), for quick lookups. Sorted, merged.
+    /// Times covered by `segments` (within `margin`), for quick lookups. Sorted, merged.
     public struct Coverage {
         private var ranges: [ClosedRange<Double>] = []
-        public init(_ segments: [TranscriptSegment]) {
+        public init(_ segments: [TranscriptSegment], margin: Double = tolerance) {
             for s in segments.sorted(by: { $0.start < $1.start }) {
-                let r = (s.start - tolerance)...(s.end + tolerance)
+                let r = (s.start - margin)...(s.end + margin)
                 if let last = ranges.last, r.lowerBound <= last.upperBound {
                     ranges[ranges.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
                 } else {
@@ -247,19 +248,35 @@ public enum ScreenSpeakers {
 
     /// Polls (with no Others speech) a name needs before it can count as stuck on screen.
     public static let minSilentPolls = 10
+    /// A poll this close to the others' speech is neither speech nor silence (the mark lags, and
+    /// Whisper's times are rough).
+    public static let quietMargin = 3.0
 
     /// Names that stay on screen while the others are silent: a chat line or a button that says
     /// "speaking", not a mark that goes on and off with a voice. Lowercased. `sightings` must hold
-    /// every poll, also the ones that saw nobody.
-    public static func stuckNames(sightings: [ScreenSighting], others: Coverage) -> Set<String> {
-        var silent = 0
-        var seen: [String: Int] = [:]
-        for s in sightings where !others.contains(s.at) {
-            silent += 1
-            for n in Set(s.names.map { $0.lowercased() }) { seen[n, default: 0] += 1 }
+    /// every poll, also the ones that saw nobody. A name counts as stuck when it is in at least
+    /// half of the silent polls and nearly as often there as while the others talk: a presenter
+    /// marked in transcript gaps still shows up far more while talking.
+    public static func stuckNames(sightings: [ScreenSighting], others: [TranscriptSegment]) -> Set<String> {
+        let speech = Coverage(others), near = Coverage(others, margin: quietMargin)
+        var silent = 0, talking = 0
+        var inSilence: [String: Int] = [:], inSpeech: [String: Int] = [:]
+        for s in sightings {
+            let names = Set(s.names.map { $0.lowercased() })
+            if speech.contains(s.at) {
+                talking += 1
+                for n in names { inSpeech[n, default: 0] += 1 }
+            } else if !near.contains(s.at) {
+                silent += 1
+                for n in names { inSilence[n, default: 0] += 1 }
+            }
         }
         guard silent >= minSilentPolls else { return [] }
-        return Set(seen.filter { Double($0.value) >= Double(silent) * 0.5 }.keys)
+        return Set(inSilence.filter { name, count in
+            let quietRate = Double(count) / Double(silent)
+            let talkRate = talking == 0 ? 0 : Double(inSpeech[name] ?? 0) / Double(talking)
+            return quietRate >= 0.5 && quietRate >= 0.8 * talkRate
+        }.keys)
     }
 
     /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
@@ -268,7 +285,7 @@ public enum ScreenSpeakers {
     /// tile lights up when you talk).
     public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting], exclude: Set<String> = []) -> [Int: String] {
         let others = segments.filter { $0.channel == .others }
-        var excluded = Set(exclude.map { $0.lowercased() }).union(stuckNames(sightings: sightings, others: Coverage(others)))
+        var excluded = Set(exclude.map { $0.lowercased() }).union(stuckNames(sightings: sightings, others: others))
         let mine = segments.filter { $0.channel == .me }
         // A name lit up mostly while only Me talked is you (your own tile): never a voice among the others.
         let meCover = Coverage(mine), othersCover = Coverage(others)

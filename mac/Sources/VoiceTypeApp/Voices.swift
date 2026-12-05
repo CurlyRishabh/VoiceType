@@ -57,7 +57,7 @@ final class VoiceStore: ObservableObject {
 
     /// "Remember voices" turned off, or Forget all: no meeting keeps a voice print.
     static func removeMeetingPrints() {
-        files.async { MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { _ in true } }
+        files.async { MeetingVoiceFiles.removeAllPrints(in: MeetingStore.defaultRoot) }
     }
 
     private func change(_ edit: (inout VoiceLibrary) -> Void) {
@@ -109,6 +109,12 @@ enum MeetingVoiceFiles {
             let kept = prints.filter { !matches(source(info, voice: $0.key)) }
             if kept.count != prints.count { writePrints(kept, to: f) }
         }
+    }
+
+    /// Every meeting's prints.json, also one whose files don't read.
+    static func removeAllPrints(in root: URL) {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for f in folders { try? FileManager.default.removeItem(at: f.appendingPathComponent(printsName)) }
     }
 
     static func writeSightings(_ s: [ScreenSighting], to folder: URL) {

@@ -389,8 +389,12 @@ enum MeetingSpeakers {
         info.speakersPending = false
         if let result, info.status.hasTranscript {
             info.speakers = result.speakers
-            for (v, name) in result.names where info.speakerNames[String(v)] == nil { info.speakerNames[String(v)] = name }
-            MeetingVoiceFiles.writePrints(result.prints, to: folder)
+            // "Remember voices" may have been turned off while the analysis ran: no prints, no guesses.
+            let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
+            for (v, name) in result.names where info.speakerNames[String(v)] == nil && (remember || !VoiceLibrary.isGuess(name)) {
+                info.speakerNames[String(v)] = name
+            }
+            MeetingVoiceFiles.writePrints(remember ? result.prints : [:], to: folder)
             try? MeetingFiles.writeTranscript(result.segments, info: info, to: folder)
         }
         try? MeetingFiles.writeInfo(info, to: folder)

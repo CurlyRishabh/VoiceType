@@ -829,7 +829,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         mainToolbar.sync()
         mainModel.refresh += 1
         mainWindow.map(showOnCurrentSpace)
+        // Shown now, unless it opens fully covered: the occlusion state settles on the next turn.
         meetings.mainWindowVisible(true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let w = self.mainWindow else { return }
+            self.meetings.mainWindowVisible(w.isVisible && w.occlusionState.contains(.visible))
+        }
     }
 
     func showSettings() {

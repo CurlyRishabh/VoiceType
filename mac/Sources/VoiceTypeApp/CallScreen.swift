@@ -13,6 +13,8 @@ final class CallScreenWatcher {
     /// After `quietPolls` reads with nobody marked, read only every `slowEvery` ticks (5 s).
     static let quietPolls = 30
     static let slowEvery = 5
+    /// Seconds with no call app on the mic before call-titled windows are read anyway.
+    static let mutedAfter = 15
     /// Per poll, all windows together.
     static let budget: TimeInterval = 0.15
     static let maxElements = 4000
@@ -67,20 +69,23 @@ final class CallScreenWatcher {
                 inCall.insert(app.name)
             }
         }
-        guard !inCall.isEmpty else { return }
+        // No call app has opened the mic (you joined muted, say): after a while, read the call
+        // apps anyway, but only their windows titled like a call.
+        let titledOnly = inCall.isEmpty
+        guard !titledOnly || ticks >= Self.mutedAfter else { return }
         if quiet >= Self.quietPolls, ticks % Self.slowEvery != 0 { return }
         // Only the main app process (helpers have no windows and may not answer in time).
         let running = NSWorkspace.shared.runningApplications.filter { app in
             guard let id = app.bundleIdentifier, !app.isTerminated, app.activationPolicy == .regular,
                   Self.apps.contains(where: { id.hasPrefix($0) }), let call = CallApps.app(bundleID: id) else { return false }
-            return inCall.contains(call.name)
+            return titledOnly || inCall.contains(call.name)
         }
         guard !running.isEmpty else { return }
         polls += 1
         let deadline = ProcessInfo.processInfo.systemUptime + Self.budget
         var names: [String] = []
         for app in running {
-            names += speaking(pid: app.processIdentifier, deadline: deadline)
+            names += speaking(pid: app.processIdentifier, deadline: deadline, titledOnly: titledOnly)
         }
         let unique = names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         if unique.isEmpty { quiet += 1 } else { quiet = 0; hits += 1 }
@@ -88,14 +93,15 @@ final class CallScreenWatcher {
     }
 
     /// Names the app's windows mark as speaking right now.
-    private func speaking(pid: pid_t, deadline: TimeInterval) -> [String] {
+    private func speaking(pid: pid_t, deadline: TimeInterval, titledOnly: Bool) -> [String] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         if enabled[pid] == nil {
             // Electron (Slack) and web views build their tree only once asked.
-            let on = (Self.attribute(app, "AXManualAccessibility") as? Bool) == true
-            if !on { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
-            enabled[pid] = !on
+            // Put back at stop only when it was readable and off (another tool may have switched it on).
+            let was = Self.attribute(app, "AXManualAccessibility") as? Bool
+            if was != true { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
+            enabled[pid] = was == false
         }
         let windows = (Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
         // Call windows first: the one that had names last time, then any titled like a call.
@@ -105,7 +111,7 @@ final class CallScreenWatcher {
             return (w, title, Self.rank(title.lowercased(), hot: hot))
         }.sorted { $0.rank > $1.rank }
         var found: [String] = []
-        for w in ranked {
+        for w in ranked where !titledOnly || w.rank > 0 {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             let names = scan(w.window, deadline: deadline)
             if !names.isEmpty {

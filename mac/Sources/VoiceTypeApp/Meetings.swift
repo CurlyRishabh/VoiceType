@@ -987,7 +987,7 @@ final class MeetingController: ObservableObject {
     // MARK: live view
 
     /// The live transcript appeared or went (another meeting or section picked).
-    func liveTranscriptShown(_ on: Bool) { liveView.shown = on }
+    func liveTranscriptShown(_ on: Bool) { liveView.shown(on) }
     /// The main window is on screen (not closed, minimised or fully covered).
     func mainWindowVisible(_ on: Bool) { liveView.window = on }
 
@@ -1087,14 +1087,14 @@ final class MeetingController: ObservableObject {
     }
 
     /// Every 30 reads: screen.json on disk (a crash keeps the names), and the stuck names redone.
-    /// Only reads up to the newest final text count: later speech isn't transcribed yet, so it
-    /// would look like silence.
+    /// Only reads up to the others' newest final text count: later speech isn't transcribed yet,
+    /// so it would look like silence.
     private func screenCheckpoint() {
         guard let folder else { return }
         MeetingVoiceFiles.writeSightings(sightings, to: folder)
-        let upTo = liveSegments.map(\.end).max() ?? 0
-        stuckNames = ScreenSpeakers.stuckNames(sightings: sightings.filter { $0.at <= upTo },
-                                               others: ScreenSpeakers.Coverage(liveSegments.filter { $0.channel == .others }))
+        let others = liveSegments.filter { $0.channel == .others }
+        let upTo = others.map(\.end).max() ?? 0
+        stuckNames = ScreenSpeakers.stuckNames(sightings: sightings.filter { $0.at <= upTo }, others: others)
     }
 
     /// A new sighting may name Others lines that came in just before it.
@@ -1127,14 +1127,13 @@ final class MeetingController: ObservableObject {
 /// Whether the live transcript can be seen: read from the meeting's queue, set on the main thread.
 final class LiveViewState {
     private let lock = NSLock()
-    private var shownFlag = false, windowFlag = false
-    var shown: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return shownFlag }
-        set { lock.lock(); shownFlag = newValue; lock.unlock() }
-    }
+    /// A count, not a flag: when one live view replaces another, the new one can appear before the
+    /// old one goes.
+    private var shownCount = 0, windowFlag = false
+    func shown(_ on: Bool) { lock.lock(); shownCount = max(0, shownCount + (on ? 1 : -1)); lock.unlock() }
     var window: Bool {
         get { lock.lock(); defer { lock.unlock() }; return windowFlag }
         set { lock.lock(); windowFlag = newValue; lock.unlock() }
     }
-    var visible: Bool { lock.lock(); defer { lock.unlock() }; return shownFlag && windowFlag }
+    var visible: Bool { lock.lock(); defer { lock.unlock() }; return shownCount > 0 && windowFlag }
 }

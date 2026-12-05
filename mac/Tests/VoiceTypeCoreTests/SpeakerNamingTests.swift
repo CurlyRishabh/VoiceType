@@ -125,6 +125,8 @@ import Testing
         #expect(ScreenSpeakers.speakingName(in: "Priya Shah, Speaking, Video on") == "Priya Shah")
         #expect(ScreenSpeakers.speakingName(in: "Priya Shah is speaking now") == "Priya Shah")
         #expect(ScreenSpeakers.speakingName(in: "Will Smith, speaking") == "Will Smith")
+        #expect(ScreenSpeakers.speakingName(in: "He Wei, speaking") == "He Wei")
+        #expect(ScreenSpeakers.speakingName(in: "Tra My is speaking") == "Tra My")
     }
 
     @Test func cleansNames() {
@@ -176,12 +178,23 @@ import Testing
         var polls = (0..<60).map { ScreenSighting(at: Double($0), names: ["Rahul"]) } // on all the time
         for i in 11...19 { polls[i].names.append("Priya") }                          // a real mark: only while voice 1 talks
         for i in 41...49 { polls[i].names = ["Rahul", "Neel"] }
-        let cover = ScreenSpeakers.Coverage(segs)
-        #expect(ScreenSpeakers.stuckNames(sightings: polls, others: cover) == ["rahul"])
+        #expect(ScreenSpeakers.stuckNames(sightings: polls, others: segs) == ["rahul"])
         let n = ScreenSpeakers.names(segments: segs, sightings: polls)
         #expect(n == [1: "Priya", 2: "Neel"])
         // Too few quiet polls to judge: nothing is called stuck.
-        #expect(ScreenSpeakers.stuckNames(sightings: Array(polls[10...21]), others: cover).isEmpty)
+        #expect(ScreenSpeakers.stuckNames(sightings: Array(polls[10...21]), others: segs).isEmpty)
+    }
+
+    /// A presenter who talks nearly all the time, marked also in a few transcript gaps: not stuck.
+    @Test func presenterInTranscriptGapsIsNotStuck() {
+        // Speech 0–100 s with gaps at 30–45 and 70–85 (a dropped chunk, say).
+        let segs = [o(0, 30, 1), o(45, 70, 1), o(85, 100, 1)]
+        var polls = (0..<100).map { ScreenSighting(at: Double($0), names: ["Priya"]) }
+        for i in [34, 40, 74, 78, 80] { polls[i].names = [] } // in the gaps the mark is on 11 of 16 quiet polls
+        #expect(ScreenSpeakers.stuckNames(sightings: polls, others: segs).isEmpty)
+        // The same rate in the gaps as while talking: stuck.
+        let always = (0..<100).map { ScreenSighting(at: Double($0), names: ["Priya"]) }
+        #expect(ScreenSpeakers.stuckNames(sightings: always, others: segs) == ["priya"])
     }
 
     @Test func coverageFindsTimes() {
