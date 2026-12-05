@@ -65,6 +65,25 @@ import Testing
         #expect(VoiceLibrary.mean([]).isEmpty)
     }
 
+    @Test func onePersonNeedsAHigherScore() {
+        var lib = VoiceLibrary()
+        lib.remember(name: "Priya", vector: a, source: "m1#1")
+        let near: [Float] = [0.58, 0.8146, 0, 0] // cosine 0.58 with Priya: above the usual bar, below the solo one
+        #expect(lib.match([1: near]).isEmpty)
+        lib.remember(name: "Rishabh", vector: c, source: "m1#2")
+        #expect(lib.match([1: near])[1]?.name == "Priya")
+        #expect(lib.match([1: near], short: true).isEmpty) // a short live clip needs more
+        var logged: [(Int, String, Float, Float)] = []
+        _ = lib.match([1: near]) { logged.append(($0, $1, $2, $3)) }
+        #expect(logged.count == 1 && logged[0].1 == "Priya" && abs(logged[0].2 - 0.58) < 1e-3)
+    }
+
+    @Test func guessesAreMarked() {
+        #expect(VoiceLibrary.guess("Priya") == "Priya?")
+        #expect(VoiceLibrary.isGuess("Priya?"))
+        #expect(!VoiceLibrary.isGuess("Priya"))
+    }
+
     @Test func roundTripsAsJSON() throws {
         var lib = VoiceLibrary()
         lib.remember(name: "Priya", vector: a, source: "m1#1")
@@ -90,6 +109,22 @@ import Testing
         #expect(ScreenSpeakers.speakingName(in: "You are speaking") == nil)
         #expect(ScreenSpeakers.speakingName(in: "Speaking") == nil)
         #expect(ScreenSpeakers.speakingName(in: "Public speaking tips for engineers and managers") == nil)
+    }
+
+    /// Chat lines and buttons (what a Slack or Teams window also holds): never a name.
+    @Test func ignoresSentencesAndButtons() {
+        for label in ["Priya is talking to the client now", "Rahul is speaking at the conference tomorrow", "Public speaking",
+                      "Start speaking", "Who's speaking", "Thanks for speaking", "Who is speaking?", "Stop talking",
+                      "Speaking: about yesterday's meeting", "Tips for speaking clearly", "I was talking to Priya",
+                      "Priya Shah is speaking about the roadmap", "Keep talking"] {
+            #expect(ScreenSpeakers.speakingName(in: label) == nil, "\(label)")
+        }
+    }
+
+    @Test func readsMarksWithStates() {
+        #expect(ScreenSpeakers.speakingName(in: "Priya Shah, Speaking, Video on") == "Priya Shah")
+        #expect(ScreenSpeakers.speakingName(in: "Priya Shah is speaking now") == "Priya Shah")
+        #expect(ScreenSpeakers.speakingName(in: "Will Smith, speaking") == "Will Smith")
     }
 
     @Test func cleansNames() {
@@ -121,11 +156,38 @@ import Testing
     }
 
     @Test func liveNameNeedsOnePerson() {
-        let s = [ScreenSighting(at: 1, names: ["Priya"]), ScreenSighting(at: 2, names: ["Priya"]), ScreenSighting(at: 3, names: ["Rishabh"])]
+        let s = [ScreenSighting(at: 0, names: ["Priya"]), ScreenSighting(at: 1, names: ["Priya"]), ScreenSighting(at: 2, names: ["Priya"]),
+                 ScreenSighting(at: 3, names: ["Rishabh"])]
         #expect(ScreenSpeakers.name(during: 0...2, sightings: s) == "Priya")
+        #expect(ScreenSpeakers.name(during: 0...2, sightings: s, exclude: ["priya"]) == nil)
         #expect(ScreenSpeakers.name(during: 5...9, sightings: s) == nil)
-        let mixed = [ScreenSighting(at: 1, names: ["Priya"]), ScreenSighting(at: 2, names: ["Rishabh"])]
+        let mixed = [ScreenSighting(at: 1, names: ["Priya"]), ScreenSighting(at: 2, names: ["Rishabh"]), ScreenSighting(at: 3, names: ["Priya"])]
         #expect(ScreenSpeakers.name(during: 0...3, sightings: mixed) == nil)
+    }
+
+    @Test func liveNameNeedsThreeSightings() {
+        let two = [ScreenSighting(at: 1, names: ["Priya"]), ScreenSighting(at: 2, names: ["Priya"])]
+        #expect(ScreenSpeakers.name(during: 0...2, sightings: two) == nil)
+    }
+
+    /// A label that stays on screen (a chat line) is seen in every poll, also while nobody talks.
+    @Test func stuckLabelNamesNobody() {
+        let segs = [o(10, 20, 1), o(40, 50, 2)]
+        var polls = (0..<60).map { ScreenSighting(at: Double($0), names: ["Rahul"]) } // on all the time
+        for i in 11...19 { polls[i].names.append("Priya") }                          // a real mark: only while voice 1 talks
+        for i in 41...49 { polls[i].names = ["Rahul", "Neel"] }
+        let cover = ScreenSpeakers.Coverage(segs)
+        #expect(ScreenSpeakers.stuckNames(sightings: polls, others: cover) == ["rahul"])
+        let n = ScreenSpeakers.names(segments: segs, sightings: polls)
+        #expect(n == [1: "Priya", 2: "Neel"])
+        // Too few quiet polls to judge: nothing is called stuck.
+        #expect(ScreenSpeakers.stuckNames(sightings: Array(polls[10...21]), others: cover).isEmpty)
+    }
+
+    @Test func coverageFindsTimes() {
+        let cover = ScreenSpeakers.Coverage([o(10, 12, 1), o(11, 15, 1), o(30, 31, 2)])
+        #expect(cover.contains(9.5) && cover.contains(16) && cover.contains(29))
+        #expect(!cover.contains(20) && !cover.contains(33))
     }
 }
 
@@ -141,5 +203,8 @@ import Testing
         // A reply that shares a few words in the middle stays whole.
         #expect(EchoFilter.stripEcho("Okay so the estimate yesterday was fine for me and the team", heard: theirs)
                 == "Okay so the estimate yesterday was fine for me and the team")
+        // Their long run in the middle of my draft (no headphones) goes; my words on both sides stay.
+        #expect(EchoFilter.stripEcho("Yes I agree with that. Finance signed off the estimate yesterday, so we are clear. Then we ship on Friday and tell the client.",
+                                     heard: theirs) == "Yes I agree with that. Then we ship on Friday and tell the client.")
     }
 }

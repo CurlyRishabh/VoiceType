@@ -964,11 +964,12 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingRememberVoices) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember voices")
-                    Text("When you name a speaker (right-click their name), VoiceType keeps a voice print on this Mac and names that person in later meetings. Names read from Teams or Slack are not remembered until you keep them. Prints never leave this Mac.")
+                    Text("When you name a speaker (right-click their name), VoiceType keeps a voice print on this Mac and names that person in later meetings, with a “?” until you confirm the name. Names read from Teams or Slack are not remembered until you keep them. Prints never leave this Mac. Off: no new prints, and the prints kept in your meetings are deleted.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
             .disabled(!meetingSpeakers)
+            .onChange(of: meetingRememberVoices) { _, on in if !on { VoiceStore.removeMeetingPrints() } }
             if !voiceStore.voices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {

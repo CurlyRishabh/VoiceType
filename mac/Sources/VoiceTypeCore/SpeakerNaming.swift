@@ -9,7 +9,7 @@ import Foundation
 /// One voice print: a speaker embedding (L2-normalised) from one speaker of one meeting.
 public struct VoicePrint: Codable, Equatable, Sendable {
     public var vector: [Float]
-    /// "<meeting folder>#<voice>": renaming that speaker again replaces this print.
+    /// "<meeting start, Unix seconds>#<voice>": renaming that speaker again replaces this print.
     public var source: String
     public var added: Date
 
@@ -37,10 +37,20 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
     /// Prints kept per person (the newest): different calls, mics and moods.
     public static let maxPrints = 12
     /// Cosine similarity a speaker needs to get a remembered name, and how far ahead of the next
-    /// best person it must be. CAM++ prints of one person on calls are mostly above 0.6, of
-    /// different people mostly below 0.35.
+    /// best person it must be. Synthetic test voices: different people 0.13 to 0.33. Real calls
+    /// still to be measured (the scores are logged), so a match is shown as a guess ("Priya?").
     public static let threshold: Float = 0.55
     public static let margin: Float = 0.08
+    /// With one remembered person there is no second best to be ahead of: a higher bar.
+    public static let soloThreshold: Float = 0.65
+    /// Clips shorter than `shortSeconds` (live naming) give noisier prints: the bar goes up by this.
+    public static let shortExtra: Float = 0.05
+    public static let shortSeconds = 3.0
+
+    /// A name that came from a voice match, not from you or the screen: "Priya?". Renaming the
+    /// speaker (to "Priya") confirms it.
+    public static func guess(_ name: String) -> String { name + "?" }
+    public static func isGuess(_ name: String) -> Bool { name.hasSuffix("?") }
 
     public init(voices: [KnownVoice] = []) { self.voices = voices }
 
@@ -82,14 +92,18 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
 
     /// Each speaker's remembered name, when one person is clearly closest. One name per speaker
     /// and one speaker per name (the best pair wins). Speakers are keyed as the caller likes.
-    public func match(_ speakers: [Int: [Float]], threshold: Float = threshold, margin: Float = margin) -> [Int: (name: String, score: Float)] {
+    /// `short`: the prints come from short clips (live). `log`: best and second score per speaker.
+    public func match(_ speakers: [Int: [Float]], threshold: Float = threshold, margin: Float = margin, short: Bool = false,
+                      log: ((Int, String, Float, Float) -> Void)? = nil) -> [Int: (name: String, score: Float)] {
         guard !voices.isEmpty else { return [:] }
+        let bar = (voices.count == 1 ? max(threshold, Self.soloThreshold) : threshold) + (short ? Self.shortExtra : 0)
         var pairs: [(speaker: Int, voice: Int, score: Float)] = []
         for (s, vec) in speakers where !vec.isEmpty {
             let scores = voices.indices.map { (voice: $0, score: Self.score(vec, voices[$0])) }.sorted { $0.score > $1.score }
-            guard let best = scores.first, best.score >= threshold else { continue }
+            guard let best = scores.first else { continue }
             let second = scores.count > 1 ? scores[1].score : -1
-            guard best.score - second >= margin else { continue }
+            log?(s, voices[best.voice].name, best.score, second)
+            guard best.score >= bar, best.score - second >= margin else { continue }
             pairs.append((s, best.voice, best.score))
         }
         var out: [Int: (name: String, score: Float)] = [:]
@@ -155,15 +169,27 @@ public enum ScreenSpeakers {
         let notNames: Set<String> = ["you", "me", "someone", "everyone", "nobody", "no one", "speaker", "unknown", "participant", "participants",
                                      "people", "mic", "microphone", "audio", "video", "huddle", "call", "meeting"]
         guard !notNames.contains(lower), !lower.hasPrefix("you ") else { return nil }
+        let parts = lower.replacingOccurrences(of: "’", with: "'").split(separator: " ").map(String.init)
+        guard !parts.contains(where: { notNameWords.contains($0) }) else { return nil }
         return s
     }
 
+    /// After "speaking": nothing, or only short states ("Priya Shah, speaking, video on").
+    /// "Rahul is speaking at the conference" is a sentence, not a mark.
+    private static let tail = #"(?:\s+now)?\s*\)?\s*(?:[,;]\s*[^,;]{1,30})*[.!]?$"#
     private static let speakingPatterns: [NSRegularExpression] = [
-        #"^(?:currently\s+)?(?:speaking|talking)\s*(?:now)?\s*[:\-–]\s*(.+)$"#,
-        #"^(.+?)\s+is\s+(?:now\s+)?(?:speaking|talking)\b"#,
-        #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)\b"#,
-        #"^(.+?)\s+(?:speaking|talking)$"#,
+        #"^(?:currently\s+)?(?:speaking|talking)(?:\s+now)?\s*[:\-–]\s*(.+)$"#,
+        #"^(.+?)\s+is\s+(?:now\s+)?(?:speaking|talking)"# + tail,
+        #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)"# + tail,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
+    /// Words that are in sentences and buttons, not in people's names ("Thanks for", "Start").
+    private static let notNameWords: Set<String> = [
+        "the", "a", "to", "at", "for", "with", "about", "of", "in", "on", "is", "are", "was", "were", "be", "and", "or",
+        "my", "our", "your", "his", "her", "their", "this", "that", "who", "who's", "whos", "what", "when", "where", "how", "why",
+        "start", "stop", "started", "stopped", "thanks", "thank", "public", "tips", "now", "currently", "here", "there", "not",
+        "i", "we", "they", "he", "she", "it", "should", "would", "please", "while", "if",
+    ] // not "an", "no", "will", "can": first names and surnames too
 
     /// The person an accessibility label says is speaking: "Priya Shah is speaking",
     /// "Priya Shah, speaking", "Priya Shah (speaking)", "Speaking: Priya Shah", "Priya Shah is talking".
@@ -183,15 +209,57 @@ public enum ScreenSpeakers {
         return nil
     }
 
-    /// The one person the screen showed speaking during `range` (nil when nobody or several).
-    public static func name(during range: ClosedRange<Double>, sightings: [ScreenSighting]) -> String? {
+    /// The one person the screen showed speaking during `range` (nil when nobody, several, fewer
+    /// than `minVotes` sightings, or a name in `exclude`, lowercased).
+    public static func name(during range: ClosedRange<Double>, sightings: [ScreenSighting], exclude: Set<String> = []) -> String? {
         var counts: [String: Int] = [:]
         for s in sightings where s.at >= range.lowerBound - tolerance && s.at <= range.upperBound + tolerance && s.names.count == 1 {
+            guard !exclude.contains(s.names[0].lowercased()) else { continue }
             counts[s.names[0], default: 0] += 1
         }
-        guard let best = counts.max(by: { $0.value < $1.value }) else { return nil }
+        guard let best = counts.max(by: { $0.value < $1.value }), Double(best.value) >= minVotes else { return nil }
         let total = counts.values.reduce(0, +)
         return Double(best.value) / Double(total) >= 0.6 ? best.key : nil
+    }
+
+    /// Times covered by `segments` (within `tolerance`), for quick lookups. Sorted, merged.
+    public struct Coverage {
+        private var ranges: [ClosedRange<Double>] = []
+        public init(_ segments: [TranscriptSegment]) {
+            for s in segments.sorted(by: { $0.start < $1.start }) {
+                let r = (s.start - tolerance)...(s.end + tolerance)
+                if let last = ranges.last, r.lowerBound <= last.upperBound {
+                    ranges[ranges.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+                } else {
+                    ranges.append(r)
+                }
+            }
+        }
+        public func contains(_ t: Double) -> Bool {
+            var lo = 0, hi = ranges.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if ranges[mid].upperBound < t { lo = mid + 1 } else { hi = mid }
+            }
+            return lo < ranges.count && ranges[lo].contains(t)
+        }
+    }
+
+    /// Polls (with no Others speech) a name needs before it can count as stuck on screen.
+    public static let minSilentPolls = 10
+
+    /// Names that stay on screen while the others are silent: a chat line or a button that says
+    /// "speaking", not a mark that goes on and off with a voice. Lowercased. `sightings` must hold
+    /// every poll, also the ones that saw nobody.
+    public static func stuckNames(sightings: [ScreenSighting], others: Coverage) -> Set<String> {
+        var silent = 0
+        var seen: [String: Int] = [:]
+        for s in sightings where !others.contains(s.at) {
+            silent += 1
+            for n in Set(s.names.map { $0.lowercased() }) { seen[n, default: 0] += 1 }
+        }
+        guard silent >= minSilentPolls else { return [] }
+        return Set(seen.filter { Double($0.value) >= Double(silent) * 0.5 }.keys)
     }
 
     /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
@@ -199,14 +267,15 @@ public enum ScreenSpeakers {
     /// sightings and over half of its votes; each name goes to one voice. `exclude`: you (your own
     /// tile lights up when you talk).
     public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting], exclude: Set<String> = []) -> [Int: String] {
-        var excluded = Set(exclude.map { $0.lowercased() })
         let others = segments.filter { $0.channel == .others }
+        var excluded = Set(exclude.map { $0.lowercased() }).union(stuckNames(sightings: sightings, others: Coverage(others)))
         let mine = segments.filter { $0.channel == .me }
         // A name lit up mostly while only Me talked is you (your own tile): never a voice among the others.
+        let meCover = Coverage(mine), othersCover = Coverage(others)
         var side: [String: (me: Int, others: Int)] = [:]
         for s in sightings where s.names.count == 1 {
-            let inMe = mine.contains { s.at >= $0.start - tolerance && s.at <= $0.end + tolerance }
-            let inOthers = others.contains { s.at >= $0.start - tolerance && s.at <= $0.end + tolerance }
+            let inMe = meCover.contains(s.at)
+            let inOthers = othersCover.contains(s.at)
             let key = s.names[0].lowercased()
             if inMe && !inOthers { side[key, default: (0, 0)].me += 1 }
             if inOthers && !inMe { side[key, default: (0, 0)].others += 1 }

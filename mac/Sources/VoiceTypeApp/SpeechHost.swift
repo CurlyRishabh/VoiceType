@@ -108,7 +108,10 @@ final class SpeechHost {
         let engine: String
     }
 
-    func transcribeTimed(_ spec: EngineSpec, samples: [Float], prompt: String?,
+    /// `draft`: a live draft (cheaper decode where the engine allows). `language`: decode in this
+    /// language instead of picking one, when the spec says "Both" and the engine takes the language
+    /// per call (a draft reuses the language of its channel's last final chunk).
+    func transcribeTimed(_ spec: EngineSpec, samples: [Float], prompt: String?, draft: Bool = false, language hint: String? = nil,
                          completion: @escaping (Result<TimedChunk, Error>) -> Void) {
         queue.async {
             guard !self.closing else { return }
@@ -116,7 +119,10 @@ final class SpeechHost {
                 let load = try self.ensureLoaded(spec)
                 let start = DispatchTime.now()
                 let engine = self.engine!
-                let r = try engine.transcribeTimed(samples, prompt: prompt, language: spec.language)
+                var language = spec.language
+                if language.isEmpty, engine.languagePerCall, let hint, !hint.isEmpty { language = hint }
+                let r = draft ? try engine.transcribeDraft(samples, prompt: prompt, language: language)
+                              : try engine.transcribeTimed(samples, prompt: prompt, language: language)
                 self.lastLanguage = r.language
                 let decode = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
                 self.scheduleIdleRelease()

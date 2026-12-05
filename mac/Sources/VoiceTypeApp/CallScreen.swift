@@ -10,21 +10,28 @@ final class CallScreenWatcher {
     /// Bundle id prefixes of the apps read: Teams (new and classic) and Slack.
     static let apps = ["com.microsoft.teams", "com.tinyspeck.slackmacgap"]
     static let every: TimeInterval = 1.0
+    /// After `quietPolls` reads with nobody marked, read only every `slowEvery` ticks (5 s).
+    static let quietPolls = 30
+    static let slowEvery = 5
     /// Per poll, all windows together.
     static let budget: TimeInterval = 0.15
     static let maxElements = 4000
 
+    /// Each read of a call window, also one that saw nobody speaking (needed to tell a real mark
+    /// from a label that never goes away).
     var onSighting: ((ScreenSighting) -> Void)?
 
     private let queue = DispatchQueue(label: "call-screen", qos: .utility)
     private var timer: DispatchSourceTimer?
     private let startUptime: TimeInterval
     // `queue` only.
-    private var sightings: [ScreenSighting] = []
-    private var enabled = Set<pid_t>()
+    /// Apps whose accessibility tree this watcher switched on (switched off again at stop).
+    private var enabled: [pid_t: Bool] = [:]
     /// Windows where speaking labels were found: read first next time.
     private var hotWindows: [pid_t: String] = [:]
-    private var polls = 0, hits = 0
+    /// The call apps (CallApps names) seen using the mic since the meeting started: only these are read.
+    private var inCall = Set<String>()
+    private var ticks = 0, polls = 0, hits = 0, quiet = 0
     private var stopped = false
 
     init(startUptime: TimeInterval) { self.startUptime = startUptime }
@@ -43,15 +50,30 @@ final class CallScreenWatcher {
             self.stopped = true
             self.timer?.cancel()
             self.timer = nil
-            Diagnostics.log("call screen: \(self.hits) of \(self.polls) reads saw someone speaking")
+            for (pid, turnedOn) in self.enabled where turnedOn {
+                AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanFalse)
+            }
+            Diagnostics.log("call screen: \(self.hits) of \(self.polls) reads saw someone speaking (apps in call: \(self.inCall.sorted().joined(separator: ", ")))")
         }
     }
 
     private func poll() {
         guard !stopped, AXIsProcessTrusted() else { return }
+        ticks += 1
+        // Which call app is in the call: Core Audio says who uses the mic (cheap). Kept for the
+        // meeting, so muting yourself (Slack may close the mic) doesn't stop the reading.
+        if ticks % 3 == 1 {
+            for app in CallDetector.appsUsingMic() where Self.apps.contains(where: { CallApps.app(bundleID: $0)?.name == app.name }) {
+                inCall.insert(app.name)
+            }
+        }
+        guard !inCall.isEmpty else { return }
+        if quiet >= Self.quietPolls, ticks % Self.slowEvery != 0 { return }
+        // Only the main app process (helpers have no windows and may not answer in time).
         let running = NSWorkspace.shared.runningApplications.filter { app in
-            guard let id = app.bundleIdentifier, !app.isTerminated else { return false }
-            return Self.apps.contains { id.hasPrefix($0) }
+            guard let id = app.bundleIdentifier, !app.isTerminated, app.activationPolicy == .regular,
+                  Self.apps.contains(where: { id.hasPrefix($0) }), let call = CallApps.app(bundleID: id) else { return false }
+            return inCall.contains(call.name)
         }
         guard !running.isEmpty else { return }
         polls += 1
@@ -61,42 +83,42 @@ final class CallScreenWatcher {
             names += speaking(pid: app.processIdentifier, deadline: deadline)
         }
         let unique = names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        guard !unique.isEmpty else { return }
-        hits += 1
-        let s = ScreenSighting(at: ProcessInfo.processInfo.systemUptime - startUptime, names: unique)
-        sightings.append(s)
-        onSighting?(s)
+        if unique.isEmpty { quiet += 1 } else { quiet = 0; hits += 1 }
+        onSighting?(ScreenSighting(at: ProcessInfo.processInfo.systemUptime - startUptime, names: unique))
     }
 
     /// Names the app's windows mark as speaking right now.
     private func speaking(pid: pid_t, deadline: TimeInterval) -> [String] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
-        if !enabled.contains(pid) {
+        if enabled[pid] == nil {
             // Electron (Slack) and web views build their tree only once asked.
-            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            enabled.insert(pid)
+            let on = (Self.attribute(app, "AXManualAccessibility") as? Bool) == true
+            if !on { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
+            enabled[pid] = !on
         }
-        var windows = (Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        let windows = (Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
         // Call windows first: the one that had names last time, then any titled like a call.
-        let hot = hotWindows[pid]
-        windows.sort { a, b in Self.rank(a, hot: hot) > Self.rank(b, hot: hot) }
+        let hot = hotWindows[pid]?.lowercased()
+        let ranked = windows.map { w -> (window: AXUIElement, title: String, rank: Int) in
+            let title = Self.attribute(w, kAXTitleAttribute) as? String ?? ""
+            return (w, title, Self.rank(title.lowercased(), hot: hot))
+        }.sorted { $0.rank > $1.rank }
         var found: [String] = []
-        for w in windows {
+        for w in ranked {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-            let names = scan(w, deadline: deadline)
+            let names = scan(w.window, deadline: deadline)
             if !names.isEmpty {
                 found += names
-                hotWindows[pid] = Self.attribute(w, kAXTitleAttribute) as? String ?? ""
+                hotWindows[pid] = w.title
                 break // one call window per app
             }
         }
         return found
     }
 
-    private static func rank(_ w: AXUIElement, hot: String?) -> Int {
-        let title = (attribute(w, kAXTitleAttribute) as? String ?? "").lowercased()
-        if let hot, title == hot.lowercased() { return 3 }
+    private static func rank(_ title: String, hot: String?) -> Int {
+        if let hot, title == hot { return 3 }
         if title.contains("huddle") || title.contains("meeting") || title.contains("call") { return 2 }
         return 0
     }

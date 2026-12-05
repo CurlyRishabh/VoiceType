@@ -235,8 +235,21 @@ public enum EchoFilter {
         var lo = 0, hi = tokens.count
         while lo < hi, drop.contains(lo) || norm[lo].isEmpty { lo += 1 }
         while hi > lo, drop.contains(hi - 1) { hi -= 1 }
-        return tokens[lo..<hi].joined(separator: " ")
+        // In the middle, only a long run of their words goes (a reply may repeat a few of them).
+        var kept: [String] = []
+        var k = lo
+        while k < hi {
+            guard drop.contains(k) else { kept.append(tokens[k]); k += 1; continue }
+            var end = k
+            while end < hi, drop.contains(end) || norm[end].isEmpty { end += 1 }
+            if idx.filter({ $0 >= k && $0 < end }).count < middleRun { kept += tokens[k..<end] }
+            k = end
+        }
+        return kept.joined(separator: " ")
     }
+
+    /// Words in a row of the others' that are cut from the middle of a draft.
+    public static let middleRun = 5
 
     static func words(_ text: String) -> [String] {
         let lowered = text.lowercased().replacingOccurrences(of: "’", with: "'")

@@ -36,15 +36,33 @@ final class WhisperCppRecognizer: SpeechRecognizing {
     /// Whisper's own segments with their times (`whisper_full_get_segment_t0/t1`, in 10 ms units),
     /// relative to the start of `samples`.
     func transcribeTimed(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
+        try timed(samples, prompt: prompt, language: language, audioCtx: 0)
+    }
+
+    /// A live draft: the encoder looks at the first 20 s (1024 frames, Whisper's window is 30 s at
+    /// 50 frames a second), not at 30 s. Drafts are at most about 9 s long.
+    func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
+        try timed(samples, prompt: prompt, language: language, audioCtx: Self.audioCtx(samples: samples.count))
+    }
+
+    /// One size for every draft: each new size makes whisper.cpp set up its GPU buffers again, which
+    /// cost more than it saved (measured: sized per draft 338 ms, fixed 1024 138 ms, full 194 ms a
+    /// draft; 768 was faster still but added 17% made-up words). 0 = the full 30 s.
+    static let draftFrames: Int32 = 1024
+    static func audioCtx(samples: Int) -> Int32 {
+        samples * 50 / 16_000 + 50 <= Int(draftFrames) ? draftFrames : 0
+    }
+
+    private func timed(_ samples: [Float], prompt: String?, language: String, audioCtx: Int32) throws -> (segments: [TimedText], language: String) {
         guard !samples.isEmpty else { return ([], language) }
         let prompt = (prompt?.isEmpty ?? true) ? nil : prompt
         let language = language.isEmpty ? detectLanguage(samples) : language
-        let segments = try decode(samples, prompt: prompt, language: language)
+        let segments = try decode(samples, prompt: prompt, language: language, audioCtx: audioCtx)
         // Short clips (Hindi forced to English most of all) can come back as the prompt itself
         // instead of the speech: decode once more without it.
         let text = segments.map(\.text).joined(separator: " ")
         if let prompt, WhisperPrompt.isEcho(text, prompt: prompt) {
-            let plain = try decode(samples, prompt: nil, language: language)
+            let plain = try decode(samples, prompt: nil, language: language, audioCtx: audioCtx)
             // Names really said (two from the screen, say) sound the same without the prompt: keep its spelling.
             if WhisperPrompt.sameSpeech(text, plain.map(\.text).joined(separator: " ")) { return (segments, language) }
             return (plain, language)
@@ -52,8 +70,9 @@ final class WhisperCppRecognizer: SpeechRecognizing {
         return (segments, language)
     }
 
-    private func decode(_ samples: [Float], prompt: String?, language: String) throws -> [TimedText] {
+    private func decode(_ samples: [Float], prompt: String?, language: String, audioCtx: Int32) throws -> [TimedText] {
         var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+        p.audio_ctx = audioCtx
         p.n_threads = Int32(spec.threads)
         p.translate = false          // large-v3-turbo ignores Whisper's translate task; see AppSettings.engineSpec
         p.no_context = true          // each chunk stands alone, like the sherpa path

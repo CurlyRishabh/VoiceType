@@ -36,6 +36,9 @@ final class MeetingPipeline {
         /// Speech in the chunks that failed.
         var missingSeconds: Double
         var lastError: String?
+        /// Live drafts decoded, and their model time (not in `decodeMillis`).
+        var draftDecodes = 0
+        var draftMillis = 0
     }
 
     var onLevel: ((MeetingChannel, Float) -> Void)?
@@ -69,8 +72,17 @@ final class MeetingPipeline {
     private var draftPrefix: [MeetingChannel: String] = [:]
     private var draftLastText: [MeetingChannel: String] = [:]
     private var draftShownAt: [MeetingChannel: TimeInterval] = [:]
+    /// The language of each channel's last final chunk: drafts decode in it (no language pick each time).
+    private var lastLanguage: [MeetingChannel: String] = [:]
+    /// A slow draft decode spaces the next one out, so drafts use at most about half of the model's time.
+    private var draftNotBefore: TimeInterval = 0
+    private var draftDecodes = 0
+    private var draftMillis = 0
     static let draftEvery = 0.8
     static let draftMaxSeconds = 8
+    /// New speech a draft waits for. 104 s test call ("Both"), real time: 0.5 s gave 88 drafts in
+    /// 17.5 s of model time, 1 s 73 in 15.3 s, 1.5 s 66 in 13.4 s (but the first grey text 2 s in).
+    static let draftNewAudio = sampleRate
 
     let config: Config
     private let speech: SpeechHost
@@ -178,7 +190,8 @@ final class MeetingPipeline {
 
     // MARK: live drafts
 
-    /// Live meetings only (not recovery or headless). Not for sherpa-onnx Whisper (8 s budget).
+    /// Live meetings and headless runs at real time (`--speed`); not recovery. Not for sherpa-onnx
+    /// Whisper (8 s budget).
     func startDrafts() {
         guard !config.tokenBudget else { return }
         jobs.async {
@@ -193,7 +206,7 @@ final class MeetingPipeline {
 
     /// Final chunks always go first; a draft is made only when nothing else waits for the model.
     private func draftTick() {
-        guard !finishing, !busy, pending.isEmpty, !draftsPaused() else { return }
+        guard !finishing, !busy, pending.isEmpty, ProcessInfo.processInfo.systemUptime >= draftNotBefore, !draftsPaused() else { return }
         let channels = MeetingChannel.allCases
         for k in 0..<channels.count {
             let ch = channels[(draftTurn + k) % channels.count]
@@ -214,8 +227,8 @@ final class MeetingPipeline {
                 draftAnchor[ch] = heard
                 r = heard..<r.upperBound
             }
-            // Something new to hear (half a second), and enough to say something.
-            guard r.count >= sampleRate * 3 / 4, r.upperBound - (draftHeard[ch] ?? 0) >= sampleRate / 2 else { continue }
+            // Something new to hear, and enough to say something.
+            guard r.count >= sampleRate * 3 / 4, r.upperBound - (draftHeard[ch] ?? 0) >= Self.draftNewAudio else { continue }
             draftTurn = (draftTurn + k + 1) % channels.count
             decodeDraft(ch, r, file: pipe.file)
             return
@@ -231,10 +244,17 @@ final class MeetingPipeline {
         let prefix = draftPrefix[ch] ?? ""
         let shownFrom = draftShown[ch] ?? r.lowerBound
         let start = Double(r.lowerBound) / Double(sampleRate), end = Double(r.upperBound) / Double(sampleRate)
-        speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt) { [weak self] result in
+        let began = ProcessInfo.processInfo.systemUptime
+        speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt, draft: true, language: lastLanguage[ch]) { [weak self] result in
             guard let self else { return }
             self.jobs.async {
                 self.busy = false
+                if case .success(let t) = result {
+                    self.draftDecodes += 1
+                    self.draftMillis += t.decodeMillis
+                    let took = Double(t.decodeMillis) / 1000
+                    self.draftNotBefore = 2 * took > Self.draftEvery ? began + 2 * took : 0
+                }
                 if case .success(let t) = result, !self.finishing, self.draftGeneration[ch, default: 0] == generation {
                     let (kept, _) = MeetingTextFilter.clean(t.segments, speechMillis: samples.count * 1000 / sampleRate,
                                                             previous: nil, start: start, end: end)
@@ -327,6 +347,7 @@ final class MeetingPipeline {
                                                    previous: previous[job.channel], start: job.start, end: job.end)
         previous[job.channel] = next
         guard !kept.isEmpty else { return }
+        if !r.language.isEmpty, r.language != "auto" { lastLanguage[job.channel] = r.language }
         if !r.language.isEmpty, !languages.contains(r.language) { languages.append(r.language) }
         let before = segments.count
         for t in kept {
@@ -348,7 +369,8 @@ final class MeetingPipeline {
         let speechSeconds = pipes.mapValues { Double($0.speechSamples) / Double(sampleRate) }
         done(Outcome(segments: segments.sorted { $0.start < $1.start }, durationSeconds: Double(recordedSamples) / Double(sampleRate),
                      speechSeconds: speechSeconds, decodeMillis: decodeMillis, languages: languages, engine: engine,
-                     chunks: chunks, failedChunks: failed, missingSeconds: missingSeconds, lastError: lastError))
+                     chunks: chunks, failedChunks: failed, missingSeconds: missingSeconds, lastError: lastError,
+                     draftDecodes: draftDecodes, draftMillis: draftMillis))
     }
 
     // MARK: the files

@@ -818,10 +818,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             w.center()
             w.setFrameAutosaveName("VoiceTypeMainV2") // V2: the redesigned, smaller window
             mainWindow = w
+            // Live drafts only while the window can be seen (closed, minimised or covered: none).
+            NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                self?.meetings.mainWindowVisible(w?.occlusionState.contains(.visible) ?? false)
+            }
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.meetings.mainWindowVisible(false)
+            }
         }
         mainToolbar.sync()
         mainModel.refresh += 1
         mainWindow.map(showOnCurrentSpace)
+        meetings.mainWindowVisible(true)
     }
 
     func showSettings() {

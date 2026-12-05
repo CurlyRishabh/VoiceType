@@ -17,9 +17,22 @@ final class VoiceStore: ObservableObject {
     init(file: URL = ProcessInfo.processInfo.environment["VOICETYPE_VOICES"].map { URL(fileURLWithPath: $0) }
             ?? ModelStore.realHome.appendingPathComponent("Library/Application Support/VoiceType/voices.json")) {
         self.file = file
-        lib = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(VoiceLibrary.self, from: $0) } ?? VoiceLibrary()
+        lib = Self.load(file)
         voices = lib.voices
     }
+
+    /// A file that doesn't read is moved aside (voices.json.unreadable-<time>), not written over.
+    private static func load(_ file: URL) -> VoiceLibrary {
+        guard let data = try? Data(contentsOf: file) else { return VoiceLibrary() }
+        if let lib = try? JSONDecoder().decode(VoiceLibrary.self, from: data) { return lib }
+        let aside = file.appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
+        try? FileManager.default.moveItem(at: file, to: aside)
+        NSLog("VoiceType: voices.json could not be read; moved to %@", aside.lastPathComponent)
+        return VoiceLibrary()
+    }
+
+    /// Reading every meeting folder: off the main thread.
+    private static let files = DispatchQueue(label: "voice-files", qos: .utility)
 
     var library: VoiceLibrary { lock.lock(); defer { lock.unlock() }; return lib }
 
@@ -34,12 +47,17 @@ final class VoiceStore: ObservableObject {
     func forget(_ id: UUID) {
         let sources = Set(library.voices.first { $0.id == id }?.prints.map(\.source) ?? [])
         change { $0.forget(id: id) }
-        MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { sources.contains($0) }
+        Self.files.async { MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { sources.contains($0) } }
     }
 
     func forgetAll() {
         change { $0.voices = [] }
-        MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { _ in true }
+        Self.removeMeetingPrints()
+    }
+
+    /// "Remember voices" turned off, or Forget all: no meeting keeps a voice print.
+    static func removeMeetingPrints() {
+        files.async { MeetingVoiceFiles.removePrints(in: MeetingStore.defaultRoot) { _ in true } }
     }
 
     private func change(_ edit: (inout VoiceLibrary) -> Void) {

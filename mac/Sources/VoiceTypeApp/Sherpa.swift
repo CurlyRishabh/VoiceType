@@ -44,9 +44,16 @@ protocol SpeechRecognizing: AnyObject {
     /// The same, with times relative to the start of `samples`, and the language it was decoded in.
     /// Throws when the decoder itself fails (a meeting then counts the chunk as missing).
     func transcribeTimed(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
+    /// A live draft: the same, made cheaper where the engine can (a shorter encoder window). The text
+    /// may differ a little from `transcribeTimed`; it is replaced by the final text.
+    func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
 }
 
 extension SpeechRecognizing {
+    func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
+        try transcribeTimed(samples, prompt: prompt, language: language)
+    }
+
     /// In the language the model was loaded for.
     func transcribe(_ samples: [Float], prompt: String?) -> String { transcribe(samples, prompt: prompt, language: spec.language) }
 }
@@ -294,10 +301,8 @@ enum MeetingSpeakers {
         var speakers: Int
         /// Names found for voices: from the call app's screen, or remembered voices.
         var names: [Int: String] = [:]
-        /// One voice print per voice (for remembering a name given later).
+        /// One voice print per voice (for remembering a name given later). Only with "Remember voices" on.
         var prints: [Int: [Float]] = [:]
-        /// Names the screen gave: their prints are remembered too.
-        var fromScreen: [Int: String] = [:]
     }
 
     /// The meeting's Others segments labelled by voice, and how many voices; nil when there was
@@ -330,21 +335,25 @@ enum MeetingSpeakers {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
         }
         var found = Found(segments: labelled, speakers: count)
-        if count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
+        // Voice prints only with "Remember voices" on: they are personal data.
+        let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
+        if remember, count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
             found.prints = voicePrints(labelled, reader: reader, printer: printer)
         }
         // Names: the call app's screen first (it knows who is talking), then remembered voices.
         let sightings = MeetingVoiceFiles.readSightings(folder)
         if !sightings.isEmpty, AppSettings.d.bool(forKey: Key.meetingScreenNames) {
-            found.fromScreen = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
-            found.names = found.fromScreen
+            found.names = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
         }
-        if AppSettings.d.bool(forKey: Key.meetingRememberVoices) {
+        if remember {
             let left = found.prints.filter { found.names[$0.key] == nil }
             let taken = Set(found.names.values.map { $0.lowercased() })
-            for (v, m) in VoiceStore.shared.library.match(left) where !taken.contains(m.name.lowercased()) {
-                found.names[v] = m.name
-                NSLog("VoiceType meeting: voice %d sounds like a remembered voice (%.2f)", v, m.score)
+            let matches = VoiceStore.shared.library.match(left) { v, _, best, second in
+                // Scores only (no names): to set the match bar from real calls.
+                Diagnostics.log(String(format: "voices: speaker %d best %.2f, next %.2f", v, best, second))
+            }
+            for (v, m) in matches where !taken.contains(m.name.lowercased()) {
+                found.names[v] = VoiceLibrary.guess(m.name) // shown as "Priya?" until you confirm it
             }
         }
         NSLog("VoiceType meeting: %d voices among the others, %d named (%.0fs of speech analysed in %.1fs)",

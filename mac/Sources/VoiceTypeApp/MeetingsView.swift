@@ -376,9 +376,11 @@ private struct MeetingDetailView: View {
     private func askSpeakerName(_ voice: Int, current: String) {
         let alert = NSAlert()
         alert.messageText = "Name Speaker \(voice)"
-        alert.informativeText = "Used in this meeting’s transcript and in Copy for AI. Leave empty for “Speaker \(voice)”."
+        let guess = VoiceLibrary.isGuess(current)
+        alert.informativeText = (guess ? "“\(current)” is a guess from a remembered voice. Save to confirm the name. " : "")
+            + "Used in this meeting’s transcript and in Copy for AI. Leave empty for “Speaker \(voice)”."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = current == "Speaker \(voice)" ? "" : current
+        field.stringValue = current == "Speaker \(voice)" ? "" : guess ? String(current.dropLast()) : current
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
@@ -490,6 +492,9 @@ private struct LiveTranscript: View {
             }
             LiveNoteField(meetings: meetings)
         }
+        // Grey live text is made only while this is on screen (it costs GPU time).
+        .onAppear { meetings.liveTranscriptShown(true) }
+        .onDisappear { meetings.liveTranscriptShown(false) }
     }
 }
 

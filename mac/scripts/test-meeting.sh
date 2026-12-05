@@ -3,6 +3,8 @@
 #
 #   scripts/test-meeting.sh                pass/fail checks (language "Both", so a Hindi line is in it too)
 #   scripts/test-meeting.sh --keep         also keep the generated audio and output (path printed)
+#   scripts/test-meeting.sh --live         also feed it at real time (about 2 more minutes) and check
+#                                          the live grey text
 #
 # macOS voices speak a short meeting: "Me" on the mic channel, "Others" on the system-audio channel,
 # with pauses, one bit of crosstalk, a Hindi line, a long turn of the others with two short replies
@@ -16,7 +18,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 MODELS="${MODELS:-$HOME/Library/Application Support/VoiceType/Models}"
-KEEP=0; [[ "${1:-}" == "--keep" ]] && KEEP=1
+KEEP=0; LIVE=0
+for a in "$@"; do case "$a" in --keep) KEEP=1 ;; --live) LIVE=1 ;; esac; done
 swift build -c release --arch arm64 2>&1 | grep -E "error|Build complete" >&2
 BIN="$(swift build -c release --arch arm64 --show-bin-path)/VoiceType"
 
@@ -83,8 +86,10 @@ EOF
 SECONDS_LONG="$(python3 -I "$TMP/mix.py" "$TMP")"
 echo "synthetic meeting: ${SECONDS_LONG}s, two channels" >&2
 
+# Remembered voices: a file of the test's own (never your real voices.json), empty at first.
+VOICES="$TMP/voices.json"
 run() { # run <outdir> [flags...]
-  VOICETYPE_VAD="$ROOT/vendor/silero_vad.onnx" DYLD_LIBRARY_PATH=vendor/sherpa-onnx/lib \
+  VOICETYPE_VOICES="$VOICES" VOICETYPE_VAD="$ROOT/vendor/silero_vad.onnx" DYLD_LIBRARY_PATH=vendor/sherpa-onnx/lib \
     "$BIN" --meeting "$TMP/mic.wav" "$TMP/system.wav" "$MODELS" auto --out "$1" "${@:2}" 2>/dev/null
 }
 
@@ -130,9 +135,32 @@ check "Karen's lines share a speaker, not Daniel's" "$(yes_if test -n "$K1" -a "
 TIMING="$(grep '^MEETING' <<<"$OUT" || true)"
 check "timing line" "$(yes_if test -n "$TIMING")"
 
-# Without the echo filter, how much of the others' voice did the mic channel pick up? (information)
-NOECHO="$(run "$TMP/out-noecho" --no-echo-filter | grep -c '^\[[0-9:]*\] \*\*Me:\*\*.*\(invoice\|marketing\|four o\)' || true)"
+check "voice prints written" "$(yes_if test -s "$TMP/out/prints.json")"
+run "$TMP/out-noprints" --no-voice-prints >/dev/null
+check "no voice prints with \"Remember voices\" off" "$(yes_if test ! -e "$TMP/out-noprints/prints.json" -a -s "$TMP/out-noprints/transcript.md")"
+
+# Name Daniel's voice as if you renamed that speaker; the next run must guess him ("Daniel?").
+DVOICE="$(grep -oE '[0-9]+' <<<"$D1" | head -1 || true)"
+python3 -I - "$TMP/out/prints.json" "${DVOICE:-0}" "$VOICES" <<'EOF'
+import json, sys, uuid
+prints, voice, out = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+if voice in prints:
+    json.dump({"version": 1, "voices": [{"id": str(uuid.uuid4()).upper(), "name": "Daniel",
+               "prints": [{"vector": prints[voice], "source": "test#" + voice, "added": 0}]}]}, open(out, "w"))
+EOF
+# Second run (without the echo filter): how much of the others' voice did the mic pick up? (information)
+NOECHO_OUT="$(run "$TMP/out-noecho" --no-echo-filter)"
+NOECHO="$(grep -c '^\[[0-9:]*\] \*\*Me:\*\*.*\(invoice\|marketing\|four o\)' <<<"$NOECHO_OUT" || true)"
+check "a remembered voice is named as a guess in the next meeting" "$(yes_if grep -q '\*\*Daniel?:\*\*' "$TMP/out-noecho/transcript.md")"
 echo "info  without the echo filter, $NOECHO Me line(s) repeat the others"
-echo "$TIMING" | tr '\t' '\n' | grep -E '^(engine|audio|speech|chunks|decode|RTF|speechRTF|tail|load|words|echoRemoved)=' | sed 's/^/info  /'
+
+if [[ $LIVE -eq 1 ]]; then
+  # Real time, as in a call: grey text must show soon after the first words (0.5 s in).
+  LIVE_OUT="$(run "$TMP/out-live" --speed 1)"
+  FIRST="$(grep $'^DRAFT\t' <<<"$LIVE_OUT" | grep -v '(cleared)' | head -1 | cut -f2 | tr -d s || true)"
+  check "first grey text within 3.5 s" "$(yes_if awk -v t="${FIRST:-99}" 'BEGIN { exit !(t <= 3.5) }')" "${FIRST:-none}s"
+  grep '^MEETING' <<<"$LIVE_OUT" | tr '\t' '\n' | grep -E '^(chunks|decode|drafts|draftDecode)=' | sed 's/^/info  live: /'
+fi
+echo "$TIMING" | tr '\t' '\n' | grep -E '^(engine|audio|speech|chunks|decode|RTF|speechRTF|tail|load|words|echoRemoved|drafts|draftDecode)=' | sed 's/^/info  /'
 
 [[ $fails -eq 0 ]] && echo "All meeting checks passed." || { echo "$fails meeting check(s) failed." >&2; exit 1; }
