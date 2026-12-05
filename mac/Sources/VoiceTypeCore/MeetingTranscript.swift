@@ -75,6 +75,11 @@ public struct TranscriptLine: Equatable, Sendable, Identifiable {
 
     /// "Me", "Others", "Speaker 2" (or the name given to them) or "My note".
     public var label: String { isNote ? "My note" : name ?? channel.label }
+
+    public init(id: Int, start: Double, end: Double, channel: MeetingChannel, text: String, isNote: Bool = false, voice: Int? = nil, name: String? = nil) {
+        self.id = id; self.start = start; self.end = end; self.channel = channel; self.text = text
+        self.isNote = isNote; self.voice = voice; self.name = name
+    }
 }
 
 /// A note typed while the meeting runs (or later), at `at` seconds into the meeting.
@@ -203,7 +208,7 @@ public enum EchoFilter {
         guard !mine.isEmpty else { return false }
         if mine.count < minWords { return lines.contains(mine) }
         guard heard.count >= run else { return false }
-        let runs = Set((0...(heard.count - run)).map { heard[$0..<($0 + run)].joined(separator: " ") })
+        let runs = runs(heard)
         var covered = [Bool](repeating: false, count: mine.count)
         for i in 0...(mine.count - run) where runs.contains(mine[i..<(i + run)].joined(separator: " ")) {
             for k in i..<(i + run) { covered[k] = true }
@@ -211,10 +216,50 @@ public enum EchoFilter {
         return Double(covered.filter { $0 }.count) / Double(mine.count) >= threshold
     }
 
+    /// Every `run` words in a row of `w`, joined (callers check `w.count >= run`).
+    private static func runs(_ w: [String]) -> Set<String> {
+        Set((0...(w.count - run)).map { w[$0..<($0 + run)].joined(separator: " ") })
+    }
+
     /// Convenience for tests and callers with plain text: `theirs` is taken as said during `mine`.
     public static func isEcho(_ mine: String, of theirs: String) -> Bool {
         isEcho(words(mine), heard: words(theirs), lines: [words(theirs)])
     }
+
+    /// `mine` without the others' words the mic heard from the speakers: dropped only when such
+    /// runs cover most of it (the line filter's rule), so a reply that repeats a few of their words
+    /// stays whole. For the live draft, where whole lines can't be judged yet.
+    public static func stripEcho(_ mine: String, heard: String) -> String {
+        let theirs = words(heard)
+        let tokens = mine.split(whereSeparator: \.isWhitespace).map(String.init)
+        let norm = tokens.map { words($0).joined() }
+        let idx = norm.indices.filter { !norm[$0].isEmpty }
+        guard theirs.count >= run, idx.count >= run else { return mine }
+        let runs = runs(theirs)
+        var drop = Set<Int>()
+        for i in 0...(idx.count - run) where runs.contains(idx[i..<(i + run)].map { norm[$0] }.joined(separator: " ")) {
+            for k in i..<(i + run) { drop.insert(idx[k]) }
+        }
+        guard Double(drop.count) / Double(idx.count) < threshold else { return "" }
+        // A mostly-mine draft that starts or ends with their words (one chunk holds both): trim those ends.
+        var lo = 0, hi = tokens.count
+        while lo < hi, drop.contains(lo) || norm[lo].isEmpty { lo += 1 }
+        while hi > lo, drop.contains(hi - 1) { hi -= 1 }
+        // In the middle, only a long run of their words goes (a reply may repeat a few of them).
+        var kept: [String] = []
+        var k = lo
+        while k < hi {
+            guard drop.contains(k) else { kept.append(tokens[k]); k += 1; continue }
+            var end = k
+            while end < hi, drop.contains(end) || norm[end].isEmpty { end += 1 }
+            if idx.filter({ $0 >= k && $0 < end }).count < middleRun { kept += tokens[k..<end] }
+            k = end
+        }
+        return kept.joined(separator: " ")
+    }
+
+    /// Words in a row of the others' that are cut from the middle of a draft.
+    public static let middleRun = 5
 
     static func words(_ text: String) -> [String] {
         let lowered = text.lowercased().replacingOccurrences(of: "’", with: "'")

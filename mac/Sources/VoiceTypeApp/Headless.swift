@@ -173,7 +173,7 @@ enum Headless {
             i += 1
         }
         guard positional.count >= 2 else {
-            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--devanagari]")
+            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--no-voice-prints] [--devanagari]")
             exit(2)
         }
         let models = positional.count > 2 ? URL(fileURLWithPath: positional[2]) : SharedModels.folder(home: ModelStore.realHome)
@@ -209,6 +209,13 @@ enum Headless {
             let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt(), cleanup: MeetingCleanup(script: script),
                                                 vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish)
             let pipeline = try MeetingPipeline(config: config, speech: speech, startHostTime: nil)
+            if speed != nil { // fed in real time: show the live drafts too
+                let fedAt = Date()
+                pipeline.onDraft = { ch, d in
+                    print(String(format: "DRAFT\t%.1fs\t%@\t%@", Date().timeIntervalSince(fedAt), ch.rawValue, d?.text ?? "(cleared)"))
+                }
+                pipeline.startDrafts()
+            }
             let block = sampleRate / 4
             let length = max(mic.count, system.count)
             let fed = Date()
@@ -227,16 +234,20 @@ enum Headless {
             let finished = MeetingPipeline.write(outcome, info: info, folder: folder, echoFilter: echo, keepAudio: true, stoppedAt: stopped)
             let total = Date().timeIntervalSince(fed)
             let t0 = Date()
+            AppSettings.registerDefaults()
+            if all.contains("--no-voice-prints") { // as with "Remember voices" off
+                AppSettings.d.setVolatileDomain([Key.meetingRememberVoices: false], forName: UserDefaults.argumentDomain)
+            }
             let voices = MeetingSpeakers.identify(folder: folder)?.speakers ?? 0
             let speakerSeconds = Date().timeIntervalSince(t0)
             print((try? String(contentsOf: folder.appendingPathComponent(MeetingFiles.transcriptMarkdown), encoding: .utf8)) ?? "(no transcript.md)")
             print(String(format: "SPEAKERS\tvoices=%d\ttime=%.2fs\tmodels=%@", voices, speakerSeconds, MeetingSpeakers.models == nil ? "missing" : "ok"))
             let speechSeconds = outcome.speechSeconds.values.reduce(0, +)
-            print(String(format: "MEETING\tengine=%@\tlang=%@\taudio=%.1fs\tspeech=me %.1fs + others %.1fs\tchunks=%d\tdecode=%.2fs\tRTF=%.3f\tspeechRTF=%.3f\ttail=%.2fs\twall=%.2fs\tload=%.2fs\twords=%d\techoRemoved=%d\tstatus=%@\tfolder=%@",
+            print(String(format: "MEETING\tengine=%@\tlang=%@\taudio=%.1fs\tspeech=me %.1fs + others %.1fs\tchunks=%d\tdecode=%.2fs\tRTF=%.3f\tspeechRTF=%.3f\ttail=%.2fs\twall=%.2fs\tload=%.2fs\twords=%d\techoRemoved=%d\tdrafts=%d\tdraftDecode=%.2fs\tstatus=%@\tfolder=%@",
                          outcome.engine, language, outcome.durationSeconds, outcome.speechSeconds[.me] ?? 0, outcome.speechSeconds[.others] ?? 0,
                          outcome.chunks, finished.decodeSeconds, finished.rtf ?? 0, finished.decodeSeconds / max(speechSeconds, 0.001),
                          finished.tailSeconds ?? 0, total, Double(loadMillis) / 1000, finished.wordCount, finished.echoLinesRemoved,
-                         finished.status.rawValue, folder.path))
+                         outcome.draftDecodes, Double(outcome.draftMillis) / 1000, finished.status.rawValue, folder.path))
             speech.releaseAndWait()
         } catch {
             print("MEETING FAILED: \(error.localizedDescription)")

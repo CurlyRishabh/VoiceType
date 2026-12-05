@@ -376,9 +376,11 @@ private struct MeetingDetailView: View {
     private func askSpeakerName(_ voice: Int, current: String) {
         let alert = NSAlert()
         alert.messageText = "Name Speaker \(voice)"
-        alert.informativeText = "Used in this meeting’s transcript and in Copy for AI. Leave empty for “Speaker \(voice)”."
+        let guess = VoiceLibrary.isGuess(current)
+        alert.informativeText = (guess ? "“\(current)” is a guess from a remembered voice. Save to confirm the name. " : "")
+            + "Used in this meeting’s transcript and in Copy for AI. Leave empty for “Speaker \(voice)”."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = current == "Speaker \(voice)" ? "" : current
+        field.stringValue = current == "Speaker \(voice)" ? "" : guess ? String(current.dropLast()) : current
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
@@ -398,7 +400,8 @@ private struct MeetingDetailView: View {
 }
 
 private struct LineRow: View {
-    enum Highlight { case none, match, current }
+    /// `live`: speech being heard now (green), replaced by the final line once the sentence is transcribed.
+    enum Highlight { case none, match, current, live }
     let line: TranscriptLine
     let highlight: Highlight
     /// Rename one of the others told apart by voice (absent in the live view).
@@ -411,6 +414,7 @@ private struct LineRow: View {
 
     private var color: Color {
         if line.isNote { return .orange }
+        if highlight == .live { return .green }
         if line.channel == .me { return Mist.accent }
         return line.voice.map { Self.voices[($0 - 1) % Self.voices.count] } ?? Self.others
     }
@@ -424,18 +428,22 @@ private struct LineRow: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(color)
                 .lineLimit(1)
-                .frame(width: line.voice == nil ? 48 : 78, alignment: .leading)
+                .frame(width: line.name == nil ? 48 : 78, alignment: .leading)
                 .contextMenu {
                     if let v = line.voice, let renameVoice { Button("Rename \(line.label)…") { renameVoice(v) } }
                 }
                 .help(line.voice == nil ? "" : "Right-click to rename")
-            Text(line.text).font(.system(size: 14)).italic(line.isNote).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(highlight == .live ? line.text + " …" : line.text).font(.system(size: 14)).italic(line.isNote)
+                .foregroundColor(highlight == .live ? .primary.opacity(0.75) : .primary)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 6).fill(
-            highlight == .current ? Mist.accent.opacity(0.2) : highlight == .match ? Mist.tile : Color.clear))
+            highlight == .current ? Mist.accent.opacity(0.2) : highlight == .match ? Mist.tile : highlight == .live ? Color.green.opacity(0.12) : Color.clear))
+        .overlay(alignment: .leading) { if highlight == .live { Capsule().fill(Color.green).frame(width: 3).padding(.vertical, 4) } }
         .accessibilityElement(children: .combine)
+        .accessibilityHint(highlight == .live ? "Still being heard" : "")
     }
 }
 
@@ -447,6 +455,7 @@ private struct LiveTranscript: View {
 
     var body: some View {
         let lines = meetings.liveLines
+        let drafts = meetings.visibleDrafts
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if meetings.phase == .finishing {
@@ -454,36 +463,56 @@ private struct LiveTranscript: View {
                     Text("Wrapping up: the last few seconds are being transcribed").font(.system(size: 12)).foregroundColor(.secondary)
                 } else {
                     Circle().fill(Color.red).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text("Live · a few seconds behind").font(.system(size: 12)).foregroundColor(.secondary)
+                    Text("Live").font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 Spacer()
                 Toggle("Follow", isOn: $ui.follow).toggleStyle(.checkbox).font(.system(size: 12))
             }
-            if lines.isEmpty {
+            if lines.isEmpty && drafts.isEmpty {
                 VStack(spacing: 6) {
                     Text("Listening…").font(.system(size: 15, weight: .semibold))
-                    Text("Lines appear here a few seconds after each sentence.").font(.system(size: 13)).foregroundColor(.secondary)
+                    Text("Words appear here as people talk; the green line is what is being said now.").font(.system(size: 13)).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(lines) { LineRow(line: $0, highlight: .none).id($0.id) }
+                            // Ids by speaker and start, not position: an earlier line can come in late.
+                            ForEach(lines, id: \.liveID) { LineRow(line: $0, highlight: .none) }
+                            ForEach(drafts, id: \.channel) { d in
+                                LineRow(line: TranscriptLine(id: -2, start: d.draft.start, end: d.draft.end, channel: d.channel, text: d.draft.text,
+                                                             name: d.label == d.channel.label ? nil : d.label), highlight: .live)
+                                    .transition(.opacity)
+                            }
                             Color.clear.frame(height: 1).id(-1)
                         }
                         .padding(.bottom, 8)
+                        // A finished sentence slides up into the transcript as its green line goes.
+                        .animation(.easeOut(duration: 0.25), value: lines.count)
+                        .animation(.easeOut(duration: 0.25), value: drafts.count)
                     }
                     // Segments, not lines: a long turn grows one line without adding any.
                     .onChange(of: meetings.liveSegments.count + meetings.notes.count) { _, _ in
                         if ui.follow { withAnimation { proxy.scrollTo(-1, anchor: .bottom) } }
+                    }
+                    .onChange(of: drafts.map(\.draft.text).joined()) { _, _ in
+                        if ui.follow { proxy.scrollTo(-1, anchor: .bottom) }
                     }
                     .onAppear { proxy.scrollTo(-1, anchor: .bottom) }
                 }
             }
             LiveNoteField(meetings: meetings)
         }
+        // The green live line is made only while this is on screen (it costs GPU time).
+        .onAppear { meetings.liveTranscriptShown(true) }
+        .onDisappear { meetings.liveTranscriptShown(false) }
     }
+}
+
+private extension TranscriptLine {
+    struct LiveID: Hashable { let channel: MeetingChannel, start: Double, isNote: Bool }
+    var liveID: LiveID { LiveID(channel: channel, start: start, isNote: isNote) }
 }
 
 /// One line for typing a note; Return saves it and clears the box.

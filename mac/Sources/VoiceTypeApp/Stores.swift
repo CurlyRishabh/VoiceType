@@ -30,6 +30,8 @@ enum Key {
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep
     static let meetingCallDetection = "meeting_call_detection" // off | ask | auto
     static let meetingSpeakers = "meeting_speakers"           // tell the other people on a call apart by voice
+    static let meetingRememberVoices = "meeting_remember_voices" // name speakers from voices named before (prints stay on this Mac)
+    static let meetingScreenNames = "meeting_screen_names"   // read who is speaking from the Teams / Slack window
     static let learnCorrections = "learn_corrections"         // add words you fix after dictating to the Dictionary
     static let screenNames = "screen_names"                   // names on screen as spelling hints for the speech model
     static let meetingHideFromCapture = "meeting_hide_from_capture" // flow bar + windows hidden from screen sharing while recording
@@ -49,7 +51,7 @@ enum AppSettings {
             Key.capitalize: true, Key.finalPunct: true, Key.polish: true, Key.polishStyle: "casual",
             Key.hotkey: 0, Key.history: true, Key.keepRecordings: false, Key.showHUD: true,
             Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
-            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true,
+            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
             Key.style(.messages): StyleChoice.casual.rawValue, Key.style(.email): StyleChoice.formal.rawValue,
             Key.style(.notes): StyleChoice.notes.rawValue, Key.style(.other): StyleChoice.off.rawValue,
