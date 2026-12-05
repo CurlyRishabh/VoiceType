@@ -465,7 +465,7 @@ private struct LiveTranscript: View {
             if lines.isEmpty && drafts.isEmpty {
                 VStack(spacing: 6) {
                     Text("Listening…").font(.system(size: 15, weight: .semibold))
-                    Text("Words appear here as people talk; grey text is still being heard.").font(.system(size: 13)).foregroundColor(.secondary)
+                    Text("Words appear here as people talk; the green line is what is being said now.").font(.system(size: 13)).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -474,11 +474,13 @@ private struct LiveTranscript: View {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(lines) { LineRow(line: $0, highlight: .none).id($0.id) }
                             ForEach(drafts, id: \.channel) { d in
-                                DraftRow(label: d.label, channel: d.channel, draft: d.draft)
+                                DraftRow(label: d.label, draft: d.draft).transition(.opacity)
                             }
                             Color.clear.frame(height: 1).id(-1)
                         }
                         .padding(.bottom, 8)
+                        // A finished sentence slides up into the transcript as its green line goes.
+                        .animation(.easeOut(duration: 0.25), value: lines.count)
                     }
                     // Segments, not lines: a long turn grows one line without adding any.
                     .onChange(of: meetings.liveSegments.count + meetings.notes.count) { _, _ in
@@ -492,16 +494,15 @@ private struct LiveTranscript: View {
             }
             LiveNoteField(meetings: meetings)
         }
-        // Grey live text is made only while this is on screen (it costs GPU time).
+        // The green live line is made only while this is on screen (it costs GPU time).
         .onAppear { meetings.liveTranscriptShown(true) }
         .onDisappear { meetings.liveTranscriptShown(false) }
     }
 }
 
-/// Speech still being heard: grey, replaced by the final line once its part is transcribed.
+/// Speech being heard now: a green line, replaced by the final line once the sentence is transcribed.
 private struct DraftRow: View {
     let label: String
-    let channel: MeetingChannel
     let draft: MeetingPipeline.Draft
 
     var body: some View {
@@ -511,13 +512,15 @@ private struct DraftRow: View {
                 .frame(width: 58, alignment: .leading)
             Text(label)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.secondary)
+                .foregroundColor(.green)
                 .lineLimit(1)
                 .frame(width: label.count > 6 ? 78 : 48, alignment: .leading)
-            Text(draft.text + " …").font(.system(size: 14)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(draft.text + " …").font(.system(size: 14)).foregroundColor(.primary.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.green.opacity(0.12)))
+        .overlay(alignment: .leading) { Capsule().fill(Color.green).frame(width: 3).padding(.vertical, 4) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label), still hearing: \(draft.text)")
     }

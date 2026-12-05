@@ -81,7 +81,7 @@ final class MeetingPipeline {
     static let draftEvery = 0.8
     static let draftMaxSeconds = 8
     /// New speech a draft waits for. 104 s test call ("Both"), real time: 0.5 s gave 88 drafts in
-    /// 17.5 s of model time, 1 s 73 in 15.3 s, 1.5 s 66 in 13.4 s (but the first grey text 2 s in).
+    /// 17.5 s of model time, 1 s 73 in 15.3 s, 1.5 s 66 in 13.4 s (but the first green line 2 s in).
     static let draftNewAudio = sampleRate
 
     let config: Config
