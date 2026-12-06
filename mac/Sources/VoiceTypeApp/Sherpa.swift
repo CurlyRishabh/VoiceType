@@ -13,6 +13,8 @@ struct EngineSpec: Equatable {
     var language: String
     /// Inference threads (4 on the phone; up to 8 performance cores on a Mac).
     var threads: Int = min(8, max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    /// Translate to English: Hindi speech decoded as English (see `AppSettings.translatingSpec`).
+    var translating = false
 }
 
 /// Keeps C strings alive for the duration of a sherpa-onnx create call.
@@ -44,12 +46,19 @@ protocol SpeechRecognizing: AnyObject {
     /// The same, with times relative to the start of `samples`, and the language it was decoded in.
     /// Throws when the decoder itself fails (a meeting then counts the chunk as missing).
     func transcribeTimed(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
+    /// Dictation: `transcribe`, made cheaper where the engine can (whisper.cpp: a shorter encoder
+    /// window for short clips). `shortWindow` false: Hindi speech told to write English (not measured).
+    func transcribeDictation(_ samples: [Float], prompt: String?, language: String, shortWindow: Bool) -> String
     /// A live draft: the same, made cheaper where the engine can (a shorter encoder window). The text
     /// may differ a little from `transcribeTimed`; it is replaced by the final text.
     func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
 }
 
 extension SpeechRecognizing {
+    func transcribeDictation(_ samples: [Float], prompt: String?, language: String, shortWindow: Bool) -> String {
+        transcribe(samples, prompt: prompt, language: language)
+    }
+
     func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
         try transcribeTimed(samples, prompt: prompt, language: language)
     }

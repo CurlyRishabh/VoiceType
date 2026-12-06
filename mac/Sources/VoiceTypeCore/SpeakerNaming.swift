@@ -83,6 +83,14 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
 
     public mutating func forget(id: UUID) { voices.removeAll { $0.id == id } }
 
+    /// A meeting's speakers were numbered again (re-transcribed): its prints stay with their people,
+    /// but no longer answer to its new numbers (renaming the new speaker 2 must not drop the old one's print).
+    public mutating func detach(sourcePrefix prefix: String, tag: String) {
+        for i in voices.indices {
+            for j in voices[i].prints.indices where voices[i].prints[j].source.hasPrefix(prefix) { voices[i].prints[j].source += tag }
+        }
+    }
+
     /// How close `vector` is to `voice` (its closest print).
     public static func score(_ vector: [Float], _ voice: KnownVoice) -> Float {
         let v = normalized(vector)
@@ -153,6 +161,8 @@ public enum ScreenSpeakers {
     public static let tolerance = 1.0
     /// Sightings a voice needs before it gets a name from the screen.
     public static let minVotes = 3.0
+    /// The share of a lone voice's votes its name needs (see `names`).
+    public static let oneVoiceShare = 0.8
 
     /// A name with the call app's extras removed: "Priya Shah (Guest)" → "Priya Shah".
     public static func cleanName(_ raw: String) -> String? {
@@ -208,8 +218,9 @@ public enum ScreenSpeakers {
             // "Priya Shah, muted, speaking": the name ends at the first comma. Only a lone surname
             // keeps the part after it ("Shah, Priya (External)"), unless that part is a state ("Rahul, muted").
             let parts = l[r].split(separator: ",")
-            var name = String(parts[0])
-            if parts.count > 1, parts[0].split(separator: " ").count == 1,
+            guard let first = parts.first else { continue } // ", is speaking": commas only
+            var name = String(first)
+            if parts.count > 1, first.split(separator: " ").count == 1,
                parts[1].replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
                    .range(of: stateWords, options: [.regularExpression, .caseInsensitive]) == nil {
                 name += "," + parts[1]
@@ -305,8 +316,11 @@ public enum ScreenSpeakers {
     /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
     /// gets the name the screen showed most while it spoke, when that is at least `minVotes`
     /// sightings and over half of its votes; each name goes to one voice. Stuck names and yours never count.
+    /// With one voice found, the name needs `oneVoiceShare` of the votes: two people the speaker
+    /// models could not tell apart (6 and 4 sightings) stay unnamed, not all under one name.
     public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting]) -> [Int: String] {
         let others = segments.filter { $0.channel == .others }
+        let share = Set(others.map { $0.voice ?? 0 }).count == 1 ? oneVoiceShare : 0.5
         let excluded = stuckNames(sightings: sightings, others: others).union(myNames(sightings: sightings, segments: segments))
         var votes: [Int: [String: Double]] = [:]
         for s in sightings where !s.names.isEmpty {
@@ -320,7 +334,7 @@ public enum ScreenSpeakers {
         var pairs: [(voice: Int, name: String, votes: Double)] = []
         for (v, byName) in votes {
             let total = byName.values.reduce(0, +)
-            guard let best = byName.max(by: { $0.value < $1.value }), best.value >= minVotes, best.value / total > 0.5 else { continue }
+            guard let best = byName.max(by: { $0.value < $1.value }), best.value >= minVotes, best.value / total > share else { continue }
             pairs.append((v, best.key, best.value))
         }
         var out: [Int: String] = [:]

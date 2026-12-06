@@ -205,7 +205,13 @@ final class MeetingPipeline {
 
     /// Final chunks always go first; a draft is made only when nothing else waits for the model.
     private func draftTick() {
-        guard !finishing, !busy, pending.isEmpty, ProcessInfo.processInfo.systemUptime >= draftNotBefore, !draftsPaused() else { return }
+        guard !finishing else { return }
+        if draftsPaused() {
+            // View hidden or a dictation: a green line shown now would be stale when drafts resume.
+            for (ch, d) in drafts where d.shown != nil { clearDraft(ch) }
+            return
+        }
+        guard !busy, pending.isEmpty, ProcessInfo.processInfo.systemUptime >= draftNotBefore else { return }
         let channels = MeetingChannel.allCases
         for k in 0..<channels.count {
             let ch = channels[(draftTurn + k) % channels.count]
@@ -255,7 +261,8 @@ final class MeetingPipeline {
                     let took = Double(t.decodeMillis) / 1000
                     self.draftNotBefore = 2 * took > Self.draftEvery ? began + 2 * took : 0
                 }
-                if case .success(let t) = result, !self.finishing, self.drafts[ch]?.generation ?? 0 == generation {
+                // Paused meanwhile (view hidden, a dictation): the tick already cleared the line; keep it so.
+                if case .success(let t) = result, !self.finishing, !self.draftsPaused(), self.drafts[ch]?.generation ?? 0 == generation {
                     let (kept, _) = MeetingTextFilter.clean(t.segments, speechMillis: samples.count * 1000 / sampleRate,
                                                             previous: nil, start: start, end: end)
                     let raw = kept.map(\.text).joined(separator: " ")
@@ -299,6 +306,7 @@ final class MeetingPipeline {
                 next = (job, samples)
             } else {
                 previous[job.channel] = .init(text: "", end: job.end) // still separates the chunks around it
+                finalArrived(job) // its draft goes too
             }
         }
         guard let (job, audio) = next else { checkDone(); return }
@@ -392,6 +400,7 @@ final class MeetingPipeline {
         info.wordCount = MeetingTranscript.wordCount(segments)
         info.echoLinesRemoved = removed
         // New segments carry no voices yet: the old count and names would describe other people.
+        if !info.speakerNames.isEmpty { VoiceStore.shared.detach(meeting: info) }
         info.speakers = 0
         info.speakerNames = [:]
         info.failedChunks = outcome.failedChunks

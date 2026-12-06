@@ -39,7 +39,8 @@ enum Headless {
         let cpp = Recognizers.whisperCppModel(spec, modelsRoot: modelsRoot) != nil
         let chunks = DecodePlan.chunks(samples: samples, segments: segments(samples, modelsRoot: modelsRoot),
                                        whisper: spec.kind == .hindiEnglish, language: spec.language, tokenBudget: !cpp)
-        return HallucinationFilter.clean(chunks.map { rec.transcribe($0, prompt: prompt) }.joined(separator: " "), speechMillis: 5000)
+        return HallucinationFilter.clean(chunks.map { rec.transcribeDictation($0, prompt: prompt, language: spec.language, shortWindow: !spec.translating) }
+            .joined(separator: " "), speechMillis: 5000)
     }
 
     /// `--translate` (type Hindi as English, like the app's Translate to English switch) can go

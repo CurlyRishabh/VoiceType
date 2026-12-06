@@ -23,8 +23,8 @@ final class VoiceStore: ObservableObject {
 
     /// A file that doesn't read is moved aside (voices.json.unreadable-<time>), not written over.
     private static func load(_ file: URL) -> VoiceLibrary {
-        guard let data = try? Data(contentsOf: file) else { return VoiceLibrary() }
-        if let lib = try? JSONDecoder().decode(VoiceLibrary.self, from: data) { return lib }
+        guard FileManager.default.fileExists(atPath: file.path) else { return VoiceLibrary() }
+        if let data = try? Data(contentsOf: file), let lib = try? JSONDecoder().decode(VoiceLibrary.self, from: data) { return lib }
         let aside = file.appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
         try? FileManager.default.moveItem(at: file, to: aside)
         NSLog("VoiceType: voices.json could not be read; moved to %@", aside.lastPathComponent)
@@ -41,6 +41,13 @@ final class VoiceStore: ObservableObject {
     }
 
     func forget(source: String) { change { $0.forget(source: source) } }
+
+    /// See `VoiceLibrary.detach`; only saves when the meeting had prints in the library.
+    func detach(meeting info: MeetingInfo) {
+        let prefix = MeetingVoiceFiles.source(info, voice: 0).dropLast() // "<start>#"
+        guard library.voices.contains(where: { $0.prints.contains { $0.source.hasPrefix(prefix) } }) else { return }
+        change { $0.detach(sourcePrefix: String(prefix), tag: "~\(Int(Date().timeIntervalSince1970))") }
+    }
 
     /// Forgets a person, and removes their prints from the meetings they came from too (otherwise
     /// renaming that speaker again would bring the voice back).

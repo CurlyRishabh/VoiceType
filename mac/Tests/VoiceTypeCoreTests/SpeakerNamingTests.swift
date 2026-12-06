@@ -92,6 +92,16 @@ import Testing
         #expect(try JSONDecoder().decode(VoiceLibrary.self, from: Data("{}".utf8)).voices.isEmpty)
     }
 
+    @Test func detachedPrintsStayButNoLongerAnswerToTheMeeting() {
+        var lib = VoiceLibrary()
+        lib.remember(name: "Raj", vector: [1, 0, 0], source: "100#2")
+        lib.remember(name: "Mia", vector: [0, 1, 0], source: "200#2")
+        lib.detach(sourcePrefix: "100#", tag: "~1")
+        lib.forget(source: "100#2") // the re-transcribed meeting's new speaker 2, renamed
+        #expect(lib.voices.map(\.name).sorted() == ["Mia", "Raj"])
+        #expect(lib.voices.first { $0.name == "Raj" }?.prints.map(\.source) == ["100#2~1"])
+    }
+
     /// One bad entry fails the load (the store then moves the file aside), never reads as "no voices".
     @Test func badEntryFailsTheLoad() {
         let json = #"{"version":1,"voices":[{"id":"not-a-uuid","name":"Priya","prints":[]}]}"#
@@ -127,6 +137,13 @@ import Testing
         }
     }
 
+    /// Commas only before "speaking" (a chat line, say): no name, and no crash.
+    @Test func commasOnlyGiveNoName() {
+        for label in [", is speaking", ",, speaking", "Speaking: ,"] {
+            #expect(ScreenSpeakers.speakingName(in: label) == nil, "\(label)")
+        }
+    }
+
     @Test func readsMarksWithStates() {
         #expect(ScreenSpeakers.speakingName(in: "Priya Shah, Speaking, Video on") == "Priya Shah")
         #expect(ScreenSpeakers.speakingName(in: "Priya Shah is speaking now") == "Priya Shah")
@@ -150,6 +167,17 @@ import Testing
         sightings += (22...28).map { ScreenSighting(at: Double($0), names: ["Ganapathi"]) } // me: no Others there
         let n = ScreenSpeakers.names(segments: segs, sightings: sightings)
         #expect(n == [1: "Priya", 2: "Rishabh"])
+    }
+
+    /// One voice found, two people on screen (6 and 4 sightings): not all lines under one name.
+    @Test func oneVoiceTwoPeopleStaysUnnamed() {
+        let segs = [o(0, 30, 1)]
+        let s = (1...6).map { ScreenSighting(at: Double($0) * 4, names: ["Priya Shah"]) }
+            + (1...4).map { ScreenSighting(at: Double($0) * 4 + 2, names: ["Rahul"]) }
+        #expect(ScreenSpeakers.names(segments: segs, sightings: s).isEmpty)
+        // One person with a stray sighting at a turn change: still named.
+        let one = (1...9).map { ScreenSighting(at: Double($0) * 3, names: ["Priya Shah"]) } + [ScreenSighting(at: 29, names: ["Rahul"])]
+        #expect(ScreenSpeakers.names(segments: segs, sightings: one) == [1: "Priya Shah"])
     }
 
     @Test func tooFewSightingsGiveNoName() {

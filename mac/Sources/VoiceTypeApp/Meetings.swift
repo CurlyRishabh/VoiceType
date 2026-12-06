@@ -939,7 +939,9 @@ final class MeetingController: ObservableObject {
     func addNote(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isActive, !t.isEmpty, let folder else { return }
-        let at = phase == .recording ? ProcessInfo.processInfo.systemUptime - startUptime : Double(elapsed)
+        var at = phase == .recording ? ProcessInfo.processInfo.systemUptime - startUptime : Double(elapsed)
+        // While wrapping up the clock stands still: a ms later keeps each note's live row id unique.
+        while notes.contains(where: { $0.at == at }) { at += 0.001 }
         notes.append(MeetingNote(at: at, text: t))
         try? MeetingFiles.writeNotes(notes, to: folder)
     }
@@ -996,8 +998,13 @@ final class MeetingController: ObservableObject {
 
     // MARK: helpers
 
+    /// The live lines as shown: without the others' words heard back through your mic, when the echo filter is on.
+    private var shownLiveSegments: [TranscriptSegment] {
+        UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) ? EchoFilter.apply(liveSegments).segments : liveSegments
+    }
+
     private func updateLiveLines() {
-        var segs = UserDefaults.standard.bool(forKey: Key.meetingEchoFilter) ? EchoFilter.apply(liveSegments).segments : liveSegments
+        var segs = shownLiveSegments
         // Named Others lines get a provisional voice number per name (the real ones come after Stop).
         var order: [String: Int] = [:]
         for i in segs.indices where segs[i].channel == .others {
@@ -1094,10 +1101,12 @@ final class MeetingController: ObservableObject {
     private func screenCheckpoint() {
         guard let folder else { return }
         MeetingVoiceFiles.writeSightings(sightings, to: folder)
-        let others = liveSegments.filter { $0.channel == .others }
+        // Echo off your mic must not look like you talking over the others.
+        let segs = shownLiveSegments
+        let others = segs.filter { $0.channel == .others }
         let othersEnd = others.map(\.end).max() ?? 0
         let done = sightings.filter { $0.at <= othersEnd }
-        notOthers = ScreenSpeakers.stuckNames(sightings: done, others: others).union(ScreenSpeakers.myNames(sightings: done, segments: liveSegments))
+        notOthers = ScreenSpeakers.stuckNames(sightings: done, others: others).union(ScreenSpeakers.myNames(sightings: done, segments: segs))
     }
 
     /// A new sighting may name Others lines that came in just before it.

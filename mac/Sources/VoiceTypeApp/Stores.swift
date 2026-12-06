@@ -78,7 +78,7 @@ enum AppSettings {
     /// trained for it; Apple's on-device model translated better but refused harmless sentences.)
     /// nil when there is nothing to translate (English only, or the switch is off).
     static func translatingSpec(_ language: String, translate: Bool) -> EngineSpec? {
-        translate && language != "en" ? EngineSpec(kind: .hindiEnglish, language: "en") : nil
+        translate && language != "en" ? EngineSpec(kind: .hindiEnglish, language: "en", translating: true) : nil
     }
 
     /// The configured engine, but for English falls back to whichever model is actually imported

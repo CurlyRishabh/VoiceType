@@ -77,7 +77,8 @@ final class SpeechHost {
                 let start = DispatchTime.now()
                 let engine = self.engine!
                 self.lastLanguage = spec.language
-                let text = chunks.map { engine.transcribe($0, prompt: prompt, language: spec.language) }.joined(separator: " ")
+                let text = chunks.map { engine.transcribeDictation($0, prompt: prompt, language: spec.language, shortWindow: !spec.translating) }
+                    .joined(separator: " ")
                     .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
                     .trimmingCharacters(in: .whitespaces)
                 let decode = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)

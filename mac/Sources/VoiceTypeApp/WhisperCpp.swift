@@ -10,9 +10,9 @@ final class WhisperCppRecognizer: SpeechRecognizing {
     let spec: EngineSpec
     let name: String
     private let ctx: OpaquePointer
-    /// The decode state for final text. Drafts have their own (`draftState`): a state keeps the last
-    /// encoder size, and its language pick uses it, so with one shared state a final chunk's language
-    /// would depend on whether a draft ran before it.
+    /// The decode state for the full 30 s window. Drafts and short dictation clips have their own
+    /// (`shortState`, 20 s window): a state keeps the last encoder size, its language pick uses it,
+    /// and each change of size sets up the GPU buffers again.
     private let finalState: OpaquePointer
 
     init(spec: EngineSpec, model: URL) throws {
@@ -31,15 +31,35 @@ final class WhisperCppRecognizer: SpeechRecognizing {
         }
         ctx = c
         finalState = st
+        // English and "Both" dictation use the 20 s window from the first clip: set it up with the
+        // model (during your first words), not during the first decode.
+        if spec.language == "en" || spec.language.isEmpty { _ = shortState }
     }
 
     /// The language comes with each call (not from `spec`), so one loaded model serves dictation and
     /// a meeting in different languages.
     var languagePerCall: Bool { true }
 
-    /// Dictation: a failed decode types nothing, as before.
+    /// A failed decode types nothing, as before.
     func transcribe(_ samples: [Float], prompt: String?, language: String) -> String {
         ((try? transcribeTimed(samples, prompt: prompt, language: language))?.segments ?? []).map(\.text).joined(separator: " ")
+    }
+
+    /// Dictation clips up to 19 s use the 20 s window (`shortState`) for English text and for the
+    /// "Both" language pick, decoded as one segment (on this window whisper.cpp may otherwise decode
+    /// the clip's tail a second time and repeat words). Hindi text keeps the 30 s window: it was
+    /// worse on 20 s (31.6% -> 32.8% word errors). Measured on LibriSpeech (200 clips) and FLEURS
+    /// Hindi (150): see the PR. Meetings keep the 30 s window (`transcribeTimed`).
+    func transcribeDictation(_ samples: [Float], prompt: String?, language: String, shortWindow: Bool) -> String {
+        // `shortState` only when used: Hindi never makes it.
+        guard shortWindow, language != "hi", !samples.isEmpty, Self.audioCtx(samples: samples.count) > 0, let short = shortState else {
+            return transcribe(samples, prompt: prompt, language: language)
+        }
+        let language = language.isEmpty ? detectLanguage(samples, state: short) : language
+        let r = language == "en"
+            ? try? timed(samples, prompt: prompt, language: language, audioCtx: Self.shortFrames, state: short, singleSegment: true)
+            : try? timed(samples, prompt: prompt, language: language, audioCtx: 0, state: finalState)
+        return (r?.segments ?? []).map(\.text).joined(separator: " ")
     }
 
     /// Whisper's own segments with their times (`whisper_full_get_segment_t0/t1`, in 10 ms units),
@@ -52,37 +72,53 @@ final class WhisperCppRecognizer: SpeechRecognizing {
     /// 50 frames a second), not at 30 s. Drafts are at most about 9 s long.
     func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
         let ctxFrames = Self.audioCtx(samples: samples.count)
-        // Too long, or no memory for a draft state: a normal decode (never a small window on `finalState`).
-        guard ctxFrames > 0, let state = draftState else { return try transcribeTimed(samples, prompt: prompt, language: language) }
+        // Too long, or no memory for a short state: a normal decode (never a small window on `finalState`).
+        guard ctxFrames > 0, let state = shortState else { return try transcribeTimed(samples, prompt: prompt, language: language) }
         return try timed(samples, prompt: prompt, language: language, audioCtx: ctxFrames, state: state)
     }
 
-    /// Made on the first draft, tried once (none when drafts never run).
-    private var draftState: OpaquePointer? {
-        if !draftStateTried { draftStateTried = true; draftStatePointer = whisper_init_state(ctx) }
-        return draftStatePointer
+    /// Made with the model for English and "Both", else on the first draft; tried once.
+    private var shortState: OpaquePointer? {
+        if !shortStateTried {
+            shortStateTried = true
+            shortStatePointer = whisper_init_state(ctx)
+            // A state takes its window size from its first decode, and the language pick uses it:
+            // decode a moment of silence so the very first pick already uses the 20 s window.
+            if let st = shortStatePointer {
+                var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+                p.audio_ctx = Self.shortFrames
+                p.n_threads = Int32(spec.threads)
+                p.print_progress = false; p.print_realtime = false; p.print_timestamps = false
+                let silence = [Float](repeating: 0, count: 16_000)
+                _ = "en".withCString { lang in
+                    p.language = lang
+                    return silence.withUnsafeBufferPointer { whisper_full_with_state(ctx, st, p, $0.baseAddress, Int32($0.count)) }
+                }
+            }
+        }
+        return shortStatePointer
     }
-    private var draftStateTried = false, draftStatePointer: OpaquePointer?
+    private var shortStateTried = false, shortStatePointer: OpaquePointer?
 
-    /// One size for every draft: each new size makes whisper.cpp set up its GPU buffers again, which
+    /// One size for every short decode: each new size makes whisper.cpp set up its GPU buffers again, which
     /// cost more than it saved (measured: sized per draft 338 ms, fixed 1024 138 ms, full 194 ms a
     /// draft; 768 was faster still but added 17% made-up words). 0 = the full 30 s.
-    static let draftFrames: Int32 = 1024
+    static let shortFrames: Int32 = 1024
     static func audioCtx(samples: Int) -> Int32 {
-        samples * 50 / 16_000 + 50 <= Int(draftFrames) ? draftFrames : 0
+        samples * 50 / 16_000 + 50 <= Int(shortFrames) ? shortFrames : 0
     }
 
     private func timed(_ samples: [Float], prompt: String?, language: String, audioCtx: Int32,
-                       state: OpaquePointer) throws -> (segments: [TimedText], language: String) {
+                       state: OpaquePointer, singleSegment: Bool = false) throws -> (segments: [TimedText], language: String) {
         guard !samples.isEmpty else { return ([], language) }
         let prompt = (prompt?.isEmpty ?? true) ? nil : prompt
         let language = language.isEmpty ? detectLanguage(samples, state: state) : language
-        let segments = try decode(samples, prompt: prompt, language: language, audioCtx: audioCtx, state: state)
+        let segments = try decode(samples, prompt: prompt, language: language, audioCtx: audioCtx, state: state, singleSegment: singleSegment)
         // Short clips (Hindi forced to English most of all) can come back as the prompt itself
         // instead of the speech: decode once more without it.
         let text = segments.map(\.text).joined(separator: " ")
         if let prompt, WhisperPrompt.isEcho(text, prompt: prompt) {
-            let plain = try decode(samples, prompt: nil, language: language, audioCtx: audioCtx, state: state)
+            let plain = try decode(samples, prompt: nil, language: language, audioCtx: audioCtx, state: state, singleSegment: singleSegment)
             // Names really said (two from the screen, say) sound the same without the prompt: keep its spelling.
             if WhisperPrompt.sameSpeech(text, plain.map(\.text).joined(separator: " ")) { return (segments, language) }
             return (plain, language)
@@ -90,12 +126,14 @@ final class WhisperCppRecognizer: SpeechRecognizing {
         return (segments, language)
     }
 
-    private func decode(_ samples: [Float], prompt: String?, language: String, audioCtx: Int32, state: OpaquePointer) throws -> [TimedText] {
+    private func decode(_ samples: [Float], prompt: String?, language: String, audioCtx: Int32, state: OpaquePointer,
+                        singleSegment: Bool = false) throws -> [TimedText] {
         var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         p.audio_ctx = audioCtx
         p.n_threads = Int32(spec.threads)
         p.translate = false          // large-v3-turbo ignores Whisper's translate task; see AppSettings.engineSpec
         p.no_context = true          // each chunk stands alone, like the sherpa path
+        p.single_segment = singleSegment
         p.print_progress = false
         p.print_realtime = false
         p.print_timestamps = false
@@ -136,7 +174,7 @@ final class WhisperCppRecognizer: SpeechRecognizing {
     }
 
     deinit {
-        if let draftStatePointer { whisper_free_state(draftStatePointer) }
+        if let shortStatePointer { whisper_free_state(shortStatePointer) }
         whisper_free_state(finalState)
         whisper_free(ctx)
     }
