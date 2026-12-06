@@ -186,11 +186,7 @@ private struct HomeView: View {
                     }
                     VStack(spacing: 0) {
                         ForEach(history.items.prefix(3)) { item in
-                            HistoryRow(item: item, hovering: model.hoveredHistory == item.id,
-                                       onHover: { inside in
-                                           if inside { model.hoveredHistory = item.id } else if model.hoveredHistory == item.id { model.hoveredHistory = nil }
-                                       },
-                                       onDelete: { history.delete(item) })
+                            HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
                         }
                     }
                     .padding(4)
@@ -460,11 +456,7 @@ private struct HistoryView: View {
                                 .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
                                 .accessibilityAddTraits(.isHeader)
                             ForEach(day.items) { item in
-                                HistoryRow(item: item, hovering: model.hoveredHistory == item.id,
-                                           onHover: { inside in
-                                               if inside { model.hoveredHistory = item.id } else if model.hoveredHistory == item.id { model.hoveredHistory = nil }
-                                           },
-                                           onDelete: { history.delete(item) })
+                                HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
                             }
                         }
                     }
@@ -477,9 +469,9 @@ private struct HistoryView: View {
 
 private struct HistoryRow: View {
     let item: HistoryStore.Item
-    let hovering: Bool
-    let onHover: (Bool) -> Void
+    @ObservedObject var model: MainModel
     let onDelete: () -> Void
+    private var hovering: Bool { model.hoveredHistory == item.id }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -497,7 +489,9 @@ private struct HistoryRow: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? Mist.tile : Color.clear))
         .contentShape(Rectangle())
-        .onHover(perform: onHover)
+        .onHover { inside in
+            if inside { model.hoveredHistory = item.id } else if hovering { model.hoveredHistory = nil }
+        }
         .contextMenu {
             Button("Copy") { copy(item.text) }
             if item.raw != item.text { Button("Copy what was heard") { copy(item.raw) } }

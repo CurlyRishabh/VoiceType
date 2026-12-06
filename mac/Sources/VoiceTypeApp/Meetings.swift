@@ -921,10 +921,8 @@ final class MeetingController: ObservableObject {
                 guard let self else { return }
                 // Written here on the main thread, after anything a rename or note wrote meanwhile.
                 let info = MeetingSpeakers.apply(found, folder: folder)
-                if job.deleteAudio, var info, info.status == .ready, !AppSettings.meetingKeepsAudio {
-                    MeetingFiles.deleteAudio(folder)
-                    info.audioKept = false
-                    try? MeetingFiles.writeInfo(info, to: folder)
+                if job.deleteAudio, let info, info.status == .ready, !AppSettings.meetingKeepsAudio {
+                    Self.dropAudio(folder, info)
                 }
                 self.identifyingID = nil
                 self.store.refresh()
@@ -948,26 +946,26 @@ final class MeetingController: ObservableObject {
 
     /// Deletes a finished meeting's audio now (the transcript stays; re-transcribing is no longer possible).
     func deleteAudio(_ e: MeetingStore.Entry) {
-        guard e.id != currentID, e.id != recoveringID, e.id != identifyingID,
-              !speakerJobs.contains(where: { $0.id == e.id }) else { return } // a queued speaker job still needs it
-        MeetingFiles.deleteAudio(e.folder)
-        var info = MeetingFiles.readInfo(e.folder) ?? e.info
-        info.audioKept = false
-        try? MeetingFiles.writeInfo(info, to: e.folder)
+        guard !isBusy(e.id) else { return } // a queued speaker job still needs it
+        Self.dropAudio(e.folder, MeetingFiles.readInfo(e.folder) ?? e.info)
         store.refresh()
     }
 
     /// Audio past its keep period (Settings › Meetings) goes; the transcripts stay.
     func purgeExpiredAudio() {
         let days = AppSettings.meetingAudioDays
-        for e in store.entries where e.id != currentID && e.id != recoveringID && e.id != identifyingID
-            && !speakerJobs.contains(where: { $0.id == e.id }) && AudioRetention.expired(e.info, days: days) {
-            MeetingFiles.deleteAudio(e.folder)
-            var info = e.info
-            info.audioKept = false
-            try? MeetingFiles.writeInfo(info, to: e.folder)
+        for e in store.entries where !isBusy(e.id) && AudioRetention.expired(e.info, days: days) {
+            Self.dropAudio(e.folder, e.info)
         }
         store.refresh()
+    }
+
+    /// Deletes a finished meeting's audio and notes that in its info.
+    private static func dropAudio(_ folder: URL, _ info: MeetingInfo) {
+        MeetingFiles.deleteAudio(folder)
+        var info = info
+        info.audioKept = false
+        try? MeetingFiles.writeInfo(info, to: folder)
     }
 
     /// A ready meeting whose audio should be gone but isn't (quit between saving and deleting).

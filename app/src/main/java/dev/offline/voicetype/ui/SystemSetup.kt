@@ -9,13 +9,10 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
-import dev.offline.voicetype.ime.VoiceImeService
 import dev.offline.voicetype.insertion.InsertionAccessibilityService
 
 /** Status checks and deep links for the setup wizard, including OnePlus/OxygenOS specifics. */
 object SystemSetup {
-
-    fun imeId(context: Context) = ComponentName(context, VoiceImeService::class.java).flattenToShortString()
 
     fun isKeyboardEnabled(context: Context): Boolean {
         val imm = context.getSystemService(InputMethodManager::class.java)

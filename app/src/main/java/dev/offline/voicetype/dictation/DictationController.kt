@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.offline.voicetype.R
 import dev.offline.voicetype.app
 import dev.offline.voicetype.cleanup.CleanupResult
 import dev.offline.voicetype.engine.DictationRecorder
@@ -24,7 +25,8 @@ import java.util.concurrent.Executors
  */
 class DictationController(context: Context, private val callback: Callback) {
 
-    enum class State { IDLE, LISTENING, TRANSCRIBING, POLISHING }
+    /** [color]: the mic button's and the bubble's tint in this state. */
+    enum class State(val color: Int) { IDLE(R.color.brand), LISTENING(R.color.recording), TRANSCRIBING(R.color.busy), POLISHING(R.color.busy) }
 
     interface Callback {
         fun onState(state: State)

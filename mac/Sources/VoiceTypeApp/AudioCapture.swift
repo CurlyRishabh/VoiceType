@@ -134,9 +134,10 @@ struct CapturedAudio {
 /// Reads one Core Audio device's input with an IOProc and hands out 16 kHz mono Float32, stamped
 /// with the host time it was captured at (so the two meeting channels line up).
 ///
-/// The IOProc runs on Core Audio's real-time IO thread and only copies the samples out; downmix and
-/// sample-rate conversion happen on `work`, so a slow moment never makes the device drop a cycle
-/// (which would also glitch dictation on the same mic). Several IOProcs on one device is a normal
+/// The IOProc runs on Core Audio's real-time IO thread: it mixes the cycle to mono straight into a
+/// fixed `CaptureRing` (no allocation, lock or dispatch there), and a timer on `work` drains the ring
+/// and converts the sample rate, so a slow moment never makes the device drop a cycle (which would
+/// also glitch dictation on the same mic). Several IOProcs on one device is a normal
 /// Core Audio case (it is how several apps share a mic), so this runs alongside dictation's engine.
 final class DeviceCapture {
     enum Channels {
@@ -159,6 +160,12 @@ final class DeviceCapture {
     private let work: DispatchQueue
     private let control: DispatchQueue
     private var procID: AudioDeviceIOProcID?
+    /// Set before the IOProc starts, never changed after.
+    private var ring: CaptureRing?
+    private var drainTimer: DispatchSourceTimer?
+    /// How often `work` empties the ring: short enough for the live text, long enough to batch
+    /// several IO cycles (about 11 ms each) per wake-up.
+    static let drainEvery: DispatchTimeInterval = .milliseconds(20)
     private var converter: AVAudioConverter?
     private var sourceFormat: AVAudioFormat?
     private var startedRate: Double?
@@ -208,6 +215,10 @@ final class DeviceCapture {
             sourceFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
             converter = sourceFormat.flatMap { AVAudioConverter(from: $0, to: target) }
         }
+        // 2 s of mono at the device's rate: the reader drains every 20 ms, so it only fills if
+        // `work` stalls that long. Cycles that don't fit are dropped, and the next one that does is
+        // marked `first`, so the meeting pads exactly the lost time with silence.
+        ring = CaptureRing(samples: Int(rate * 2))
         let changed: () -> Void = { [weak self] in
             guard let self else { return }
             if !self.isStale, let reason = self.changeReason {
@@ -237,10 +248,20 @@ final class DeviceCapture {
             watches = []
             throw CaptureError("Could not start the audio device", status)
         }
+        // Strict: App Nap may not stretch it (the app has no window on screen during most meetings).
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: work)
+        timer.schedule(deadline: .now() + Self.drainEvery, repeating: Self.drainEvery)
+        timer.setEventHandler { [weak self] in self?.drain() }
+        timer.resume()
+        drainTimer = timer
     }
 
+    /// Cycles still in the ring are dropped: at a device switch the new capture has taken over
+    /// (see `copyOut`), and at the end of a meeting the pipeline is already sealed.
     func stop() {
         watches = []
+        drainTimer?.cancel()
+        drainTimer = nil
         guard let id = procID else { return }
         AudioDeviceStop(device, id)
         AudioDeviceDestroyIOProcID(device, id)
@@ -249,9 +270,9 @@ final class DeviceCapture {
 
     deinit { stop() }
 
-    /// IO thread: pick the buffers, copy them, and leave.
+    /// IO thread: mix the cycle into the ring, and leave.
     private func copyOut(_ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>) {
-        guard !stale.load(ordering: .relaxed) else { return }
+        guard !stale.load(ordering: .relaxed), let ring else { return }
         let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard list.count > 0 else { return }
         let range: Range<Int>
@@ -260,50 +281,39 @@ final class DeviceCapture {
             range = 0..<1
         case .tail(let count) where count > 0:
             // Never fall back to "all buffers": that would mix a headset's mic into Others.
-            range = Downmix.tailBuffers(channelCounts: list.map { Int($0.mNumberChannels) }, wanted: count) ?? (list.count - 1)..<list.count
+            range = Downmix.tailBuffers(list, wanted: count) ?? (list.count - 1)..<list.count
         case .tail:
             range = (list.count - 1)..<list.count
         }
-        var parts: [([Float], Int)] = []
-        parts.reserveCapacity(range.count)
-        for i in range {
-            let b = list[i]
-            guard let data = b.mData, b.mNumberChannels > 0 else { continue }
-            let n = Int(b.mDataByteSize) / MemoryLayout<Float>.size
-            parts.append((Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: n)), Int(b.mNumberChannels)))
-        }
-        guard !parts.isEmpty else { return }
+        guard let shape = Downmix.shape(list, range) else { return }
         let host = time.pointee.mFlags.contains(.hostTimeValid) ? time.pointee.mHostTime : AudioGetCurrentHostTime()
-        let first = firstPending
-        firstPending = false
+        let written: Bool
+        if case .first = channels {
+            written = ring.write(frames: shape.frames, hostTime: host, first: firstPending) { Downmix.first(list, 0, frame: $0) }
+        } else {
+            written = ring.write(frames: shape.frames, hostTime: host, first: firstPending) { Downmix.average(list, range, shape: shape, frame: $0) }
+        }
+        if !written {
+            firstPending = true // the next cycle that fits is lined up exactly
+        } else if firstPending {
+            firstPending = false
+            // Take the channel over now, on the IO thread: the old capture's cycles still waiting
+            // for its drain are dropped instead of overlapping ours (the gap is padded exactly).
+            _ = clock.accept(id)
+        }
         clock.markBuffer()
-        work.async { [weak self] in self?.convert(parts, host, first) }
     }
 
-    /// `work`: downmix, resample, hand on.
-    private func convert(_ parts: [([Float], Int)], _ host: UInt64, _ first: Bool) {
-        let mono: [Float]
-        switch channels {
-        case .first:
-            mono = parts[0].0.withUnsafeBufferPointer { Downmix.first($0, channels: parts[0].1) }
-        case .tail:
-            mono = Self.weightedAverage(parts.map { p in (p.0.withUnsafeBufferPointer { Downmix.average($0, channels: p.1) }, p.1) })
+    /// `work`: empty the ring, resample, hand on.
+    private func drain() {
+        guard let ring else { return }
+        let dropped = ring.drain { cycle, mono in
+            let out = resample(mono)
+            if !out.isEmpty || cycle.first {
+                onAudio?(CapturedAudio(samples: out, peak: AudioLevel.peak(mono), hostTime: cycle.hostTime, first: cycle.first))
+            }
         }
-        guard !mono.isEmpty else { return }
-        let out = resample(mono)
-        if !out.isEmpty || first { onAudio?(CapturedAudio(samples: out, peak: AudioLevel.peak(mono), hostTime: host, first: first)) }
-    }
-
-    /// Mono parts weighted by how many channels each came from.
-    private static func weightedAverage(_ parts: [([Float], Int)]) -> [Float] {
-        guard let first = parts.first?.0, parts.count > 1 else { return parts.first?.0 ?? [] }
-        let total = Float(parts.reduce(0) { $0 + $1.1 })
-        var out = [Float](repeating: 0, count: first.count)
-        for (samples, weight) in parts where samples.count == out.count {
-            let w = Float(weight) / total
-            for i in out.indices { out[i] += samples[i] * w }
-        }
-        return out
+        if dropped > 0 { NSLog("VoiceType meeting: %@ fell behind, %d audio cycles dropped", work.label, dropped) }
     }
 
     /// Same streaming conversion as dictation's Recorder: one converter for the whole recording, fed

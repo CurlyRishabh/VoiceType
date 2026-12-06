@@ -308,12 +308,7 @@ class BubbleService : Service(), DictationController.Callback {
     }
 
     private fun render(state: State) {
-        val color = when (state) {
-            State.IDLE -> R.color.brand
-            State.LISTENING -> R.color.recording
-            State.TRANSCRIBING, State.POLISHING -> R.color.busy
-        }
-        icon?.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, color))
+        icon?.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, state.color))
         if (state != State.LISTENING) icon?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(120)?.start()
         icon?.alpha = if (state == State.TRANSCRIBING || state == State.POLISHING) 0.8f else 1f
     }
