@@ -184,12 +184,7 @@ class VoiceImeService : InputMethodService(), DictationController.Callback {
     }
 
     private fun render(state: State) {
-        val color = when (state) {
-            State.IDLE -> R.color.brand
-            State.LISTENING -> R.color.recording
-            State.TRANSCRIBING, State.POLISHING -> R.color.busy
-        }
-        mic?.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, color))
+        mic?.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, state.color))
         mic?.imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
         level?.active = state == State.LISTENING
         status?.text = when (state) {

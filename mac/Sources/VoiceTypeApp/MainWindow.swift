@@ -186,11 +186,7 @@ private struct HomeView: View {
                     }
                     VStack(spacing: 0) {
                         ForEach(history.items.prefix(3)) { item in
-                            HistoryRow(item: item, hovering: model.hoveredHistory == item.id,
-                                       onHover: { inside in
-                                           if inside { model.hoveredHistory = item.id } else if model.hoveredHistory == item.id { model.hoveredHistory = nil }
-                                       },
-                                       onDelete: { history.delete(item) })
+                            HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
                         }
                     }
                     .padding(4)
@@ -460,11 +456,7 @@ private struct HistoryView: View {
                                 .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
                                 .accessibilityAddTraits(.isHeader)
                             ForEach(day.items) { item in
-                                HistoryRow(item: item, hovering: model.hoveredHistory == item.id,
-                                           onHover: { inside in
-                                               if inside { model.hoveredHistory = item.id } else if model.hoveredHistory == item.id { model.hoveredHistory = nil }
-                                           },
-                                           onDelete: { history.delete(item) })
+                                HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
                             }
                         }
                     }
@@ -477,9 +469,9 @@ private struct HistoryView: View {
 
 private struct HistoryRow: View {
     let item: HistoryStore.Item
-    let hovering: Bool
-    let onHover: (Bool) -> Void
+    @ObservedObject var model: MainModel
     let onDelete: () -> Void
+    private var hovering: Bool { model.hoveredHistory == item.id }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -497,7 +489,9 @@ private struct HistoryRow: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? Mist.tile : Color.clear))
         .contentShape(Rectangle())
-        .onHover(perform: onHover)
+        .onHover { inside in
+            if inside { model.hoveredHistory = item.id } else if hovering { model.hoveredHistory = nil }
+        }
         .contextMenu {
             Button("Copy") { copy(item.text) }
             if item.raw != item.text { Button("Copy what was heard") { copy(item.raw) } }
@@ -710,9 +704,13 @@ struct SettingsPane: View {
     @AppStorage(Key.meetingMaxMinutes) var meetingMaxMinutes = MeetingLimit.defaultMinutes
     @AppStorage(Key.meetingAudioDays) var meetingAudioDays = AppSettings.meetingAudioDays
     @AppStorage(Key.meetingCallDetection) var meetingCallDetection = "ask"
+    @AppStorage(Key.meetingLanguage) var meetingLanguage = "auto"
     @AppStorage(Key.meetingSpeakers) var meetingSpeakers = true
     @AppStorage(Key.meetingHideFromCapture) var meetingHideFromCapture = true
     @AppStorage(Key.meetingEchoFilter) var meetingEchoFilter = true
+    @AppStorage(Key.meetingRememberVoices) var meetingRememberVoices = true
+    @AppStorage(Key.meetingScreenNames) var meetingScreenNames = true
+    @ObservedObject private var voiceStore = VoiceStore.shared
 
     private struct Issue: Identifiable {
         let id: String
@@ -918,6 +916,15 @@ struct SettingsPane: View {
             Picker("Maximum length", selection: $meetingMaxMinutes) {
                 ForEach(MeetingLimit.choices, id: \.self) { Text(MeetingLimit.title($0)).tag($0) }
             }
+            Picker(selection: $meetingLanguage) {
+                Text("English").tag("en"); Text("हिंदी").tag("hi"); Text("English + Hindi").tag("auto")
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Meeting language")
+                    Text("Separate from dictation. English + Hindi writes Hindi as Hinglish (Latin script) and English as English, never translated; with Hindi in देवनागरी, Hindi lines are in Devanagari.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
             Toggle(isOn: $meetingEchoFilter) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remove echo when not using headphones")
@@ -948,6 +955,40 @@ struct SettingsPane: View {
                     Text("Tell the other speakers apart")
                     Text("After the transcript is ready, “Others” becomes Speaker 1, Speaker 2… by voice (on this Mac, a few seconds per minute of their speech). Right-click a name to rename.")
                         .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Toggle(isOn: $meetingScreenNames) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Names from the Teams or Slack window")
+                    Text("While you record, VoiceType reads who Teams or a Slack huddle marks as speaking (names only, through Accessibility) and puts those names on the lines.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .disabled(!meetingSpeakers)
+            Toggle(isOn: $meetingRememberVoices) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Remember voices")
+                    Text("When you name a speaker (right-click their name), VoiceType keeps a voice print on this Mac and names that person in later meetings, with a “?” until you confirm the name. Names read from Teams or Slack are not remembered until you keep them. Prints never leave this Mac. Off: no new prints, and the prints kept in your meetings are deleted.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .disabled(!meetingSpeakers)
+            .onChange(of: meetingRememberVoices) { _, on in if !on { VoiceStore.removeMeetingPrints() } }
+            if !voiceStore.voices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Remembered voices").font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Button("Forget all") { voiceStore.forgetAll() }
+                    }
+                    ForEach(voiceStore.voices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { v in
+                        HStack {
+                            Text(v.name)
+                            Text("\(v.prints.count) \(v.prints.count == 1 ? "meeting" : "meetings")").font(.caption).foregroundColor(.secondary)
+                            Spacer()
+                            Button("Forget") { voiceStore.forget(v.id) }.buttonStyle(.borderless)
+                        }
+                    }
                 }
             }
             Picker(selection: $meetingAudioDays) {

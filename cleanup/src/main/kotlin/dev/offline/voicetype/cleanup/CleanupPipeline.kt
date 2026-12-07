@@ -70,7 +70,5 @@ class CleanupPipeline(
         return CleanupResult(raw, stage1, polished, polished = true, polishMillis = millis)
     }
 
-    fun shutdown() = executor.shutdownNow()
-
     private fun elapsed(startNanos: Long) = (System.nanoTime() - startNanos) / 1_000_000
 }

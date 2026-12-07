@@ -1,9 +1,20 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import VoiceTypeCore
 
 private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: String) -> TranscriptSegment {
     TranscriptSegment(start: start, end: end, channel: ch, text: text, language: "en")
+}
+
+@Suite struct StrayLetterTests {
+    /// Letters of other scripts Whisper slips into Hinglish become plain Latin; names keep accents.
+    @Test func foldsStrayLetters() {
+        #expect(MeetingCleanup.foldStrayLetters("Uđkkar, ڈaq kar") == "Udkkar, daq kar")
+        #expect(MeetingCleanup.foldStrayLetters("José said kal tak") == "José said kal tak")
+        #expect(MeetingCleanup.foldStrayLetters("plain text, 9 emails") == "plain text, 9 emails")
+        #expect(MeetingCleanup(script: .latin).clean("acknowledge uđthana hai", previous: nil) == "Acknowledge udthana hai")
+    }
 }
 
 @Suite struct MeetingTranscriptTests {
@@ -558,18 +569,92 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(w.state == .sound)
     }
 
+    /// Runs `body` with an AudioBufferList of interleaved buffers made from `buffers`.
+    private func withList<R>(_ buffers: [(samples: [Float], channels: Int)], _ body: (UnsafeMutableAudioBufferListPointer) -> R) -> R {
+        var list = AudioBufferList.allocate(maximumBuffers: max(1, buffers.count))
+        list.count = buffers.count
+        defer { for b in list { b.mData?.deallocate() }; free(list.unsafeMutablePointer) }
+        for (i, b) in buffers.enumerated() {
+            let data = UnsafeMutablePointer<Float>.allocate(capacity: max(1, b.samples.count))
+            data.initialize(from: b.samples, count: b.samples.count)
+            list[i] = AudioBuffer(mNumberChannels: UInt32(b.channels), mDataByteSize: UInt32(b.samples.count * 4), mData: data)
+        }
+        return body(list)
+    }
+
     @Test func downmix() {
         let stereo: [Float] = [1, 0, 0.5, 0.5, -1, 1]
-        stereo.withUnsafeBufferPointer {
-            #expect(Downmix.average($0, channels: 2) == [0.5, 0.5, 0])
-            #expect(Downmix.first($0, channels: 2) == [1, 0.5, -1])
-            #expect(Downmix.average($0, channels: 1) == stereo)
+        withList([(stereo, 2)]) { list in
+            let shape = Downmix.shape(list, 0..<1)!
+            #expect(shape == (3, 2))
+            #expect((0..<3).map { Downmix.average(list, 0..<1, shape: shape, frame: $0) } == [0.5, 0.5, 0])
+            #expect((0..<3).map { Downmix.first(list, 0, frame: $0) } == [1, 0.5, -1])
         }
-        #expect(Downmix.tailBuffers(channelCounts: [2], wanted: 2) == 0..<1)
-        #expect(Downmix.tailBuffers(channelCounts: [1, 1], wanted: 2) == 0..<2)
-        #expect(Downmix.tailBuffers(channelCounts: [1, 2], wanted: 2) == 1..<2) // headset mic first, tap last
-        #expect(Downmix.tailBuffers(channelCounts: [1], wanted: 2) == nil)
-        #expect(Downmix.tailBuffers(channelCounts: [], wanted: 2) == nil)
+        // A headset mic buffer, then a stereo tap: the tap's channels only, all weighted alike.
+        withList([([9, 9, 9], 1), ([1, 0, 0.5, 0.5], 2), ([0, 0], 1)]) { list in
+            let shape = Downmix.shape(list, 1..<3)!
+            #expect(shape == (2, 3))
+            #expect((0..<2).map { Downmix.average(list, 1..<3, shape: shape, frame: $0) } == [1.0 / 3, 1.0 / 3])
+        }
+        // A buffer of another length is left out; no audio at all gives no shape.
+        withList([([1, 1], 1), ([5, 5, 5], 1)]) { list in
+            let shape = Downmix.shape(list, 0..<2)!
+            #expect(shape == (2, 1))
+            #expect(Downmix.average(list, 0..<2, shape: shape, frame: 1) == 1)
+        }
+        withList([([], 1)]) { #expect(Downmix.shape($0, 0..<1) == nil) }
+        let tail = { (channels: [Int]) in self.withList(channels.map { ([Float](repeating: 0, count: $0), $0) }) { Downmix.tailBuffers($0, wanted: 2) } }
+        #expect(tail([2]) == 0..<1)
+        #expect(tail([1, 1]) == 0..<2)
+        #expect(tail([1, 2]) == 1..<2) // headset mic first, tap last
+        #expect(tail([1]) == nil)
+        #expect(tail([]) == nil)
+    }
+
+    @Test func captureRingKeepsCyclesInOrderAcrossTheWrap() {
+        let ring = CaptureRing(samples: 8, cycles: 4) // 8 samples, 4 cycles
+        var got: [(CaptureRing.Cycle, [Float])] = []
+        #expect(ring.write(frames: 3, hostTime: 10, first: true) { Float($0) })
+        #expect(ring.write(frames: 3, hostTime: 20, first: false) { Float(10 + $0) })
+        #expect(!ring.write(frames: 3, hostTime: 30, first: false) { _ in 0 }) // 9 > 8: refused, nothing written
+        #expect(ring.drain { got.append(($0, $1)) } == 1)
+        #expect(got.map(\.0) == [CaptureRing.Cycle(frames: 3, hostTime: 10, first: true), CaptureRing.Cycle(frames: 3, hostTime: 20, first: false)])
+        #expect(got.map(\.1) == [[0, 1, 2], [10, 11, 12]])
+        got = []
+        #expect(ring.write(frames: 5, hostTime: 40, first: false) { Float(20 + $0) }) // runs over the end
+        #expect(ring.drain { got.append(($0, $1)) } == 0)
+        #expect(got.map(\.1) == [[20, 21, 22, 23, 24]])
+        #expect(ring.drain { _, _ in Issue.record("nothing left") } == 0)
+    }
+
+    @Test func captureRingRefusesWhenOutOfCycleSlots() {
+        let ring = CaptureRing(samples: 64, cycles: 2)
+        #expect(ring.write(frames: 1, hostTime: 1, first: false) { _ in 1 })
+        #expect(ring.write(frames: 1, hostTime: 2, first: false) { _ in 2 })
+        #expect(!ring.write(frames: 1, hostTime: 3, first: false) { _ in 3 })
+        var hosts: [UInt64] = []
+        #expect(ring.drain { c, _ in hosts.append(c.hostTime) } == 1)
+        #expect(hosts == [1, 2])
+    }
+
+    @Test func captureRingWithAWriterThread() async {
+        let ring = CaptureRing(samples: 1024, cycles: 64)
+        let total = 20_000
+        let writer = Thread {
+            var next = 0
+            while next < total {
+                if ring.write(frames: 7, hostTime: UInt64(next), first: false, { Float(next * 7 + $0) }) { next += 1 }
+            }
+        }
+        writer.start()
+        var seen = 0, ok = true
+        while seen < total {
+            _ = ring.drain { cycle, mono in
+                ok = ok && cycle.hostTime == UInt64(seen) && mono == (0..<7).map { Float(seen * 7 + $0) }
+                seen += 1
+            }
+        }
+        #expect(ok)
     }
 
     @Test func meetingLimit() {

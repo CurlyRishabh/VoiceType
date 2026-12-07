@@ -21,8 +21,12 @@ scripts/fetch-diarization.sh
 echo "==> unit tests"
 TEST_FLAGS=()
 [[ -d "$PLUGINS" ]] && TEST_FLAGS=(-Xswiftc -plugin-path -Xswiftc "$PLUGINS")
-swift test "${TEST_FLAGS[@]}" 2>&1 | grep -E "Test run with|error:|✘" || true
-swift test "${TEST_FLAGS[@]}" >/dev/null 2>&1 || { echo "Unit tests failed" >&2; exit 1; }
+TEST_LOG="$(mktemp)"
+TEST_OK=1
+swift test ${TEST_FLAGS[@]+"${TEST_FLAGS[@]}"} >"$TEST_LOG" 2>&1 || TEST_OK=0 # bash 3.2: an empty array is "unbound"
+grep -E "Test run with|error:|✘" "$TEST_LOG" || true
+rm -f "$TEST_LOG"
+[[ $TEST_OK == 1 ]] || { echo "Unit tests failed" >&2; exit 1; }
 
 echo "==> release build"
 swift build -c release --arch arm64
@@ -32,6 +36,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$(swift build -c release --arch arm64 --show-bin-path)/VoiceType" "$APP/Contents/MacOS/VoiceType"
 cp vendor/sherpa-onnx/lib/libsherpa-onnx-c-api.dylib vendor/sherpa-onnx/lib/libonnxruntime.dylib "$APP/Contents/Frameworks/"
+# Without their local symbols (not needed to run or to link): 32 MB -> 21 MB.
+strip -x "$APP/Contents/Frameworks/"*.dylib
 # whisper.cpp: Apple-silicon slice only, without headers (not needed at run time).
 WFW="$APP/Contents/Frameworks/whisper.framework"
 ditto --arch arm64 vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework "$WFW"

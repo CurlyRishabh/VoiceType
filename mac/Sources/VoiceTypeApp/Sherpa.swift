@@ -13,6 +13,8 @@ struct EngineSpec: Equatable {
     var language: String
     /// Inference threads (4 on the phone; up to 8 performance cores on a Mac).
     var threads: Int = min(8, max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    /// Translate to English: Hindi speech decoded as English (see `AppSettings.translatingSpec`).
+    var translating = false
 }
 
 /// Keeps C strings alive for the duration of a sherpa-onnx create call.
@@ -44,9 +46,23 @@ protocol SpeechRecognizing: AnyObject {
     /// The same, with times relative to the start of `samples`, and the language it was decoded in.
     /// Throws when the decoder itself fails (a meeting then counts the chunk as missing).
     func transcribeTimed(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
+    /// Dictation: `transcribe`, made cheaper where the engine can (whisper.cpp: a shorter encoder
+    /// window for short clips). `shortWindow` false: Hindi speech told to write English (not measured).
+    func transcribeDictation(_ samples: [Float], prompt: String?, language: String, shortWindow: Bool) -> String
+    /// A live draft: the same, made cheaper where the engine can (a shorter encoder window). The text
+    /// may differ a little from `transcribeTimed`; it is replaced by the final text.
+    func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String)
 }
 
 extension SpeechRecognizing {
+    func transcribeDictation(_ samples: [Float], prompt: String?, language: String, shortWindow: Bool) -> String {
+        transcribe(samples, prompt: prompt, language: language)
+    }
+
+    func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
+        try transcribeTimed(samples, prompt: prompt, language: language)
+    }
+
     /// In the language the model was loaded for.
     func transcribe(_ samples: [Float], prompt: String?) -> String { transcribe(samples, prompt: prompt, language: spec.language) }
 }
@@ -207,7 +223,8 @@ final class SherpaDiarizer {
     private let sd: OpaquePointer
 
     /// `threshold`: clustering distance when the number of people isn't known (lower = more speakers).
-    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5) {
+    /// `clusters`: the number of voices when it is known (from the call app's screen), else -1.
+    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5, clusters: Int = -1) {
         let s = CStrings()
         var config = SherpaOnnxOfflineSpeakerDiarizationConfig()
         config.segmentation.pyannote.model = s(segmentation.path)
@@ -216,7 +233,7 @@ final class SherpaDiarizer {
         config.embedding.model = s(embedding.path)
         config.embedding.num_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
         config.embedding.provider = s("cpu")
-        config.clustering.num_clusters = -1
+        config.clustering.num_clusters = Int32(clusters)
         config.clustering.threshold = threshold
         config.min_duration_on = 0.3
         config.min_duration_off = 0.5
@@ -240,6 +257,36 @@ final class SherpaDiarizer {
     }
 }
 
+/// CAM++ voice prints (speaker embeddings) for remembering voices. CPU; not thread-safe.
+final class SherpaVoicePrinter {
+    private let ex: OpaquePointer
+
+    init?(model: URL) {
+        let s = CStrings()
+        var c = SherpaOnnxSpeakerEmbeddingExtractorConfig()
+        c.model = s(model.path)
+        c.num_threads = 2
+        c.provider = s("cpu")
+        guard let p = withExtendedLifetime(s, { SherpaOnnxCreateSpeakerEmbeddingExtractor(&c) }) else { return nil }
+        ex = p
+    }
+
+    deinit { SherpaOnnxDestroySpeakerEmbeddingExtractor(ex) }
+
+    /// 16 kHz mono, at least a second of it → a voice print; nil when too short.
+    func print(_ samples: [Float]) -> [Float]? {
+        guard samples.count >= sampleRate, let stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(ex) else { return nil }
+        defer { SherpaOnnxDestroyOnlineStream(stream) }
+        samples.withUnsafeBufferPointer { SherpaOnnxOnlineStreamAcceptWaveform(stream, Int32(sampleRate), $0.baseAddress, Int32($0.count)) }
+        SherpaOnnxOnlineStreamInputFinished(stream)
+        guard SherpaOnnxSpeakerEmbeddingExtractorIsReady(ex, stream) != 0,
+              let v = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(ex, stream) else { return nil }
+        defer { SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(v) }
+        let dim = Int(SherpaOnnxSpeakerEmbeddingExtractorDim(ex))
+        return dim > 0 ? Array(UnsafeBufferPointer(start: v, count: dim)) : nil
+    }
+}
+
 /// Telling the other people on a call apart, after the transcript is written: reads system.wav
 /// (only where the others spoke), finds the voices and rewrites the transcript with "Speaker 1",
 /// "Speaker 2"… Synchronous; run it off the main thread.
@@ -258,10 +305,20 @@ enum MeetingSpeakers {
     /// Longest stretch of the others' speech analysed (memory: about 230 MB of samples an hour).
     static let maxSeconds = 75.0 * 60
 
+    /// What telling the others apart found in one meeting.
+    struct Found {
+        var segments: [TranscriptSegment]
+        var speakers: Int
+        /// Names found for voices: from the call app's screen, or remembered voices.
+        var names: [Int: String] = [:]
+        /// One voice print per voice (for remembering a name given later). Only with "Remember voices" on.
+        var prints: [Int: [Float]] = [:]
+    }
+
     /// The meeting's Others segments labelled by voice, and how many voices; nil when there was
     /// nothing to do (no system audio, too little or too much Others speech, no models). Reads only;
     /// the caller writes the files (on the main thread, so it can't race a rename).
-    static func analyze(folder: URL) -> (segments: [TranscriptSegment], speakers: Int)? {
+    static func analyze(folder: URL) -> Found? {
         guard let models, let info = MeetingFiles.readInfo(folder), info.status.hasTranscript else { return nil }
         let segments = MeetingFiles.readSegments(folder)
         guard segments.filter({ $0.channel == .others }).count >= 2,
@@ -281,19 +338,83 @@ enum MeetingSpeakers {
             NSLog("VoiceType meeting: speaker models failed to load")
             return nil
         }
-        let turns = timeline.original(diarizer.process(samples))
-        let (labelled, count) = SpeakerAssign.assign(segments, turns: turns)
-        NSLog("VoiceType meeting: %d voices among the others (%.0fs of speech analysed in %.1fs)", count, timeline.length, Date().timeIntervalSince(t0))
-        return (labelled, count)
+        var (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+        // More voices than the call app showed people speaking: one person split by the voice
+        // models (call audio, a voice that changes as they talk). The screen's count wins.
+        let sightings = MeetingVoiceFiles.readSightings(folder)
+        let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
+        if screenNames, let seen = ScreenSpeakers.othersSeen(segments: segments, sightings: sightings), count > seen {
+            NSLog("VoiceType meeting: %d voices, but the call app showed %d people: using %d", count, seen, seen)
+            if seen == 1 {
+                count = 1
+            } else if let fixed = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding, clusters: seen) {
+                (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(fixed.process(samples)))
+            }
+        }
+        // One other person: still a voice (1), so it can be named and remembered.
+        if count == 1 {
+            for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
+        }
+        var found = Found(segments: labelled, speakers: count)
+        // Voice prints only with "Remember voices" on: they are personal data.
+        let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
+        if remember, count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
+            found.prints = voicePrints(labelled, reader: reader, printer: printer)
+        }
+        // Names: the call app's screen first (it knows who is talking), then remembered voices.
+        if screenNames {
+            found.names = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
+        }
+        if remember {
+            let left = found.prints.filter { found.names[$0.key] == nil }
+            let taken = Set(found.names.values.map { $0.lowercased() })
+            let matches = VoiceStore.shared.library.match(left) { v, _, best, second in
+                // Scores only (no names): to set the match bar from real calls.
+                Diagnostics.log(String(format: "voices: speaker %d best %.2f, next %.2f", v, best, second))
+            }
+            for (v, m) in matches where !taken.contains(m.name.lowercased()) {
+                found.names[v] = VoiceLibrary.guess(m.name) // shown as "Priya?" until you confirm it
+            }
+        }
+        NSLog("VoiceType meeting: %d voices among the others, %d named (%.0fs of speech analysed in %.1fs)",
+              count, found.names.count, timeline.length, Date().timeIntervalSince(t0))
+        return found
+    }
+
+    /// One print per voice: its longest clear stretches (up to 45 s), averaged.
+    static func voicePrints(_ segments: [TranscriptSegment], reader: WavReader, printer: SherpaVoicePrinter) -> [Int: [Float]] {
+        let sr = Double(sampleRate)
+        var out: [Int: [Float]] = [:]
+        let byVoice = Dictionary(grouping: segments.filter { $0.channel == .others && $0.voice != nil }, by: { $0.voice! })
+        for (v, segs) in byVoice {
+            var parts: [(vector: [Float], weight: Double)] = []
+            var total = 0.0
+            for s in segs.sorted(by: { ($0.end - $0.start) > ($1.end - $1.start) }) where s.end - s.start >= 1.2 {
+                guard total < 45 else { break }
+                let audio = reader.read(Int(s.start * sr)..<Int(s.end * sr))
+                guard let p = printer.print(audio) else { continue }
+                parts.append((p, s.end - s.start))
+                total += s.end - s.start
+            }
+            let mean = VoiceLibrary.mean(parts)
+            if !mean.isEmpty { out[v] = mean }
+        }
+        return out
     }
 
     /// Writes what `analyze` found (and clears the pending mark). Main thread in the app.
     @discardableResult
-    static func apply(_ result: (segments: [TranscriptSegment], speakers: Int)?, folder: URL) -> MeetingInfo? {
+    static func apply(_ result: Found?, folder: URL) -> MeetingInfo? {
         guard var info = MeetingFiles.readInfo(folder) else { return nil }
         info.speakersPending = false
         if let result, info.status.hasTranscript {
             info.speakers = result.speakers
+            // "Remember voices" may have been turned off while the analysis ran: no prints, no guesses.
+            let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
+            for (v, name) in result.names where info.speakerNames[String(v)] == nil && (remember || !VoiceLibrary.isGuess(name)) {
+                info.speakerNames[String(v)] = name
+            }
+            MeetingVoiceFiles.writePrints(remember ? result.prints : [:], to: folder)
             try? MeetingFiles.writeTranscript(result.segments, info: info, to: folder)
         }
         try? MeetingFiles.writeInfo(info, to: folder)

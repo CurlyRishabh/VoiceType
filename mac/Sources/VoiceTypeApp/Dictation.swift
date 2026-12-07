@@ -6,8 +6,8 @@ import VoiceTypeCore
 /// One dictation: record -> speech-to-text -> clean-up -> result. Main-thread API.
 ///
 /// Recording starts provisionally on the first trigger key-down (so no word is clipped); the gesture
-/// later says finish or cancel. In hands-free mode, finished sentences are transcribed in the
-/// background while you keep talking, so a long dictation is ready almost as soon as you stop.
+/// later says finish or cancel. Finished sentences are transcribed and cleaned up in the background
+/// while you keep talking (held key or hands-free), so a long dictation is ready almost as soon as you stop.
 final class Dictation {
     enum State { case idle, listening, transcribing, polishing }
 
@@ -29,7 +29,12 @@ final class Dictation {
     /// A new dictation was asked for while the last one is still being transcribed or typed.
     var onBusy: (() -> Void)?
 
-    private(set) var state: State = .idle { didSet { onState?(state) } }
+    private(set) var state: State = .idle {
+        didSet {
+            speech.dictating.store(state == .listening || state == .transcribing, ordering: .relaxed)
+            onState?(state)
+        }
+    }
     private(set) var handsFree = false
     private(set) var startedAt: Date?
 
@@ -43,13 +48,14 @@ final class Dictation {
     private var spec = AppSettings.engineSpec
     private var generation = 0
 
-    // Background transcription of a long session.
-    private var decodedUpTo = 0
-    private var partials: [String?] = []
+    // Background work on a long dictation: finished parts are decoded, then cleaned up (polished)
+    // sentence by sentence, while you keep talking.
+    private var split = DictationParts()
+    private var parts: [Task<CleanupResult, Never>] = []
+    private var warmTimer: Timer?
 
     static let holdLimitMillis = 5 * 60_000
     static let handsFreeLimitMillis = 15 * 60_000
-    private static let partialMinSamples = sampleRate * 6
 
     init(models: ModelStore, speech: SpeechHost, polisher: AppleIntelligencePolisher, history: HistoryStore) {
         self.models = models
@@ -127,8 +133,8 @@ final class Dictation {
         Self.cue(Self.startSound) // after the mic is live, so the sound means "speak now"
         recorder = rec
         handsFree = false
-        decodedUpTo = 0
-        partials = []
+        split = DictationParts()
+        parts = []
         startedAt = Date()
         state = .listening
         // Only now that the mic is live: the field around the cursor, read through Accessibility, can
@@ -139,6 +145,12 @@ final class Dictation {
                         style: AppSettings.styleChoice(category),
                         startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
         readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
+        let cleanup = AppSettings.cleanup(startsSentence: true, endsSentence: true, polishAvailable: polisher.isReady, style: target?.style.polishStyle)
+        if cleanup.polishEnabled {
+            let polisher = self.polisher, instructions = PolishPrompt.instructions(style: cleanup.polishStyle, script: cleanup.script)
+            polisher.keepWarm(instructions: instructions)
+            warmTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in polisher.keepWarm(instructions: instructions) }
+        }
         return true
     }
 
@@ -164,8 +176,11 @@ final class Dictation {
         generation += 1
         recorder?.cancel()
         recorder = nil
+        warmTimer?.invalidate()
         handsFree = false
-        partials = []
+        parts.forEach { $0.cancel() }
+        split = DictationParts()
+        parts = []
         state = .idle
     }
 
@@ -173,6 +188,7 @@ final class Dictation {
     func finish() {
         guard state == .listening, let rec = recorder else { return }
         recorder = nil
+        warmTimer?.invalidate()
         state = .transcribing
         let gen = generation
         let captured = rec.stop()
@@ -180,7 +196,7 @@ final class Dictation {
         let spec = self.spec
 
         // Only the part not already transcribed in the background is left.
-        let start = min(decodedUpTo, captured.samples.count)
+        let start = min(split.decodedUpTo, captured.samples.count)
         let rest = Array(captured.samples[start...])
         let restSegments = captured.segments.map { segs in
             segs.compactMap { s -> Segment? in
@@ -189,8 +205,7 @@ final class Dictation {
                 return Segment(start: a - start, length: s.end - a)
             }
         }
-        let hasPartials = !partials.isEmpty
-        if !captured.speechDetected && !hasPartials {
+        if !captured.speechDetected && split.decodedUpTo == 0 {
             done(gen) { self.onMessage?("Didn't catch that") }
             return
         }
@@ -202,9 +217,11 @@ final class Dictation {
         let audioMs = captured.durationMillis
         let collect: (String) -> Void = { [weak self] tail in
             guard let self, gen == self.generation else { return }
-            let raw = HallucinationFilter.clean((self.partials.compactMap { $0 } + [tail]).joined(separator: " "), speechMillis: speechMs)
-            self.partials = []
-            self.cleanUp(raw, audioMillis: audioMs, gen: gen)
+            // After earlier parts, a short tail ("thank you") is part of a long dictation: judge it on the whole.
+            let rest = self.split.finish(HallucinationFilter.clean(tail, speechMillis: speechMs))
+            let tasks = self.parts + (rest.isEmpty ? [] : [self.cleanUpPart(rest, first: self.parts.isEmpty, last: true)])
+            self.parts = []
+            self.deliver(tasks, audioMillis: audioMs, gen: gen)
         }
         if chunks.isEmpty {
             // Wait for in-flight background chunks: an empty job on the same serial queue runs after them.
@@ -252,38 +269,55 @@ final class Dictation {
         return answer
     }
 
-    /// Hands-free: transcribe completed sentences while the user keeps talking.
+    /// Transcribes and cleans up completed sentences while the user keeps talking. Measured on 40 real
+    /// dictations (3-83 s, played back in real time): see the PR.
     private func segmentFinished(_ seg: Segment) {
-        guard handsFree, let rec = recorder, seg.end - decodedUpTo >= Self.partialMinSamples else { return }
-        let end = seg.end + AudioChunker.pad
-        let samples = rec.snapshot(decodedUpTo..<end)
-        guard !samples.isEmpty else { return }
-        decodedUpTo += samples.count
-        let index = partials.count
-        partials.append(nil)
+        guard let rec = recorder, let part = split.segmentFinished(seg) else { return }
+        let samples = rec.snapshot(part.range)
+        let chunks = plan(samples, part.segments)
+        guard !chunks.isEmpty else { return }
         let gen = generation
-        let chunks = plan(samples, nil)
+        let speechMs = part.segments.reduce(0) { $0 + $1.length } * 1000 / sampleRate
+        // Decodes finish in order (one serial queue, then the main queue), so the text joins in order.
         speech.transcribe(spec, chunks: chunks, audioMillis: samples.count * 1000 / sampleRate, prompt: vocabularyPrompt) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, gen == self.generation, index < self.partials.count else { return }
-                if case .success(let t) = result { self.partials[index] = t.text } else { self.partials[index] = "" }
+                guard let self, gen == self.generation else { return }
+                let raw = (try? result.get()).map { HallucinationFilter.clean($0.text, speechMillis: speechMs) } ?? ""
+                if let sentences = self.split.decoded(raw) {
+                    self.parts.append(self.cleanUpPart(sentences, first: self.parts.isEmpty, last: false))
+                }
             }
         }
     }
 
-    private func cleanUp(_ raw: String, audioMillis: Int, gen: Int) {
-        guard gen == generation, let target else { return }
-        if raw.isEmpty { done(gen) { self.onMessage?("Didn't catch that") }; return }
-        let settings = AppSettings.cleanup(startsSentence: target.startsSentence, endsSentence: target.endsSentence,
+    /// Clean-up (and polish) of one part, started as soon as its text is known. A part that isn't the
+    /// first starts a sentence; one that isn't the last ends one.
+    private func cleanUpPart(_ raw: String, first: Bool, last: Bool) -> Task<CleanupResult, Never> {
+        guard !raw.isEmpty, let target else { return Task { CleanupResult.joined([], separator: "") } }
+        let settings = AppSettings.cleanup(startsSentence: first ? target.startsSentence : true, endsSentence: last ? target.endsSentence : true,
                                            polishAvailable: polisher.isReady, style: target.style.polishStyle)
-        if settings.polishEnabled { state = .polishing }
         let pipeline = self.pipeline
+        return Task { await pipeline.process(raw, settings) }
+    }
+
+    /// Waits for every part's clean-up (only the last is usually left), then types them as one text.
+    private func deliver(_ tasks: [Task<CleanupResult, Never>], audioMillis: Int, gen: Int) {
+        guard gen == generation, let target else { return }
+        if tasks.isEmpty { done(gen) { self.onMessage?("Didn't catch that") }; return }
+        let polishOn = UserDefaults.standard.bool(forKey: Key.polish) && polisher.isReady && target.style.polishStyle != nil
+        if polishOn { state = .polishing }
         let handsFree = self.handsFree
         let spec = self.spec
+        let separator = target.style.polishStyle == .notes ? "\n" : " "
         Task {
-            let result = await pipeline.process(raw, settings)
+            var results: [CleanupResult] = []
+            for t in tasks { results.append(await t.value) }
+            let result = CleanupResult.joined(results, separator: separator)
+            let raw = result.raw
             await MainActor.run {
-                PerfLog.shared.annotateLatest(polishMillis: settings.polishEnabled ? result.polishMillis : -1, note: result.fallbackReason)
+                guard gen == self.generation else { return }
+                if result.text.isEmpty { self.done(gen) { self.onMessage?("Didn't catch that") }; return }
+                PerfLog.shared.annotateLatest(polishMillis: polishOn ? result.polishMillis : -1, note: result.fallbackReason)
                 if UserDefaults.standard.bool(forKey: Key.history), !result.text.isEmpty {
                     self.history.add(.init(date: Date(), text: result.text, raw: raw, engine: spec.kind.rawValue, polished: result.polished,
                                            app: target.appName, style: result.polished ? target.style.title : nil,

@@ -19,6 +19,9 @@ if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--meeting" {
 if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--bench" {
     Headless.bench(CommandLine.arguments)
 }
+if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--dictate-bench" {
+    DictationBench.run(CommandLine.arguments)
+}
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--selftest" {
     Headless.selftest(CommandLine.arguments)
 }

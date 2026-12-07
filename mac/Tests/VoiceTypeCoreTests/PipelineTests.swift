@@ -246,6 +246,20 @@ struct AudioLogicTests {
         #expect(!WhisperPrompt.isEcho("Cassy QC", prompt: mine))          // one term, even split
         #expect(!WhisperPrompt.isEcho("QC is done for EC2", prompt: mine)) // real words around terms
     }
+    /// Meetings in English + Hindi: the Dictionary, then the Hinglish style last. Read-backs of the
+    /// style are echoes; a short real "haan bhai" is not.
+    @Test func hinglishMeetingPrompt() {
+        #expect(WhisperPrompt.meeting(["ChargeBee"], hinglish: false) == "ChargeBee.")
+        let p = WhisperPrompt.meeting(["ChargeBee", "Rishabh"], hinglish: true)!
+        #expect(p == "ChargeBee, Rishabh. " + WhisperPrompt.hinglish)
+        #expect(p.count <= WhisperPrompt.maxCharacters)
+        #expect(WhisperPrompt.meeting([], hinglish: true) == WhisperPrompt.hinglish)
+        #expect(WhisperPrompt.isEcho("Tu screen share kar de, main check karta hoon.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Haan bhai.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Haan bhai, ChargeBee ka invoice check kar le.", prompt: p))
+        #expect(WhisperPrompt.isEcho("ChargeBee, Rishabh.", prompt: p))
+    }
+
 }
 
 struct LanguageSelectionTests {
@@ -285,5 +299,60 @@ struct SharedModelsTests {
     @Test func downloadComesFromTheModelsRelease() {
         #expect(KnownModels.recommended.url.absoluteString.contains("/releases/download/models-v1/"))
         #expect(KnownModels.recommended.url.lastPathComponent == KnownModels.recommended.fileName)
+    }
+}
+
+struct JoinedCleanupTests {
+    func part(_ text: String, polished: Bool = true, ms: Int = 300, why: String? = nil) -> CleanupResult {
+        CleanupResult(raw: text.lowercased(), stage1: text, text: text, polished: polished, polishMillis: ms, fallbackReason: why)
+    }
+
+    @Test func partsJoinInOrderAndKeepTheLastPolishTime() {
+        let r = CleanupResult.joined([part("First part.", ms: 900), part("Second part.", ms: 250)], separator: " ")
+        #expect(r.text == "First part. Second part.")
+        #expect(r.raw == "first part. second part.")
+        #expect(r.polishMillis == 250)
+        #expect(r.polished)
+    }
+
+    @Test func emptyPartsAreSkippedAndOnePartIsReturnedAsItIs() {
+        let one = part("Only this.", polished: false, why: "polish timed out")
+        #expect(CleanupResult.joined([part(""), one, part("")], separator: " ") == one)
+        #expect(CleanupResult.joined([], separator: " ").text.isEmpty)
+    }
+
+    @Test func notesPartsGoOnTheirOwnLinesAndReasonsAreKept() {
+        let r = CleanupResult.joined([part("- a", why: "x"), part("- b", polished: false, why: "x"), part("- c", why: "y")], separator: "\n")
+        #expect(r.text == "- a\n- b\n- c")
+        #expect(r.fallbackReason == "x; y")
+    }
+}
+
+struct DictationPartsTests {
+    @Test func aPartStartsOnceSixSecondsAreWaitingAndCarriesItsSegments() {
+        var p = DictationParts()
+        #expect(p.segmentFinished(Segment(start: 8_000, length: 48_000)) == nil) // ends at 3.5 s
+        let r = p.segmentFinished(Segment(start: 80_000, length: 32_000))       // ends at 7 s
+        #expect(r?.range == 0..<(112_000 + AudioChunker.pad))
+        #expect(r?.segments == [Segment(start: 8_000, length: 48_000), Segment(start: 80_000, length: 32_000)])
+        #expect(p.decodedUpTo == 112_000 + AudioChunker.pad)
+        #expect(p.segmentFinished(Segment(start: 120_000, length: 16_000)) == nil) // only 1 s more
+    }
+
+    @Test func segmentsAreClippedToThePart() {
+        #expect(DictationParts.relative([Segment(start: 0, length: 100), Segment(start: 150, length: 100)], to: 50..<200)
+                == [Segment(start: 0, length: 50), Segment(start: 100, length: 50)])
+    }
+
+    @Test func textIsCleanedUpToItsLastFullStop() {
+        var p = DictationParts()
+        #expect(p.decoded("So the plan is that we") == nil)
+        #expect(p.decoded("ship it today. Then") == "So the plan is that we ship it today.")
+        #expect(p.decoded("we test it.") == "Then we test it.")
+        #expect(p.decoded("") == nil)
+        #expect(p.decoded("Kal milte hain। Aur") == "Kal milte hain।")
+        #expect(p.decoded("he said \"done.\" Version 2.5 is") == "Aur he said \"done.\"")
+        #expect(p.finish("out.") == "Version 2.5 is out.")
+        #expect(p.finish("") == "")
     }
 }

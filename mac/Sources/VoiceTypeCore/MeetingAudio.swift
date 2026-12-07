@@ -1,4 +1,6 @@
+import CoreAudio
 import Foundation
+import Synchronization
 
 /// 16-bit PCM WAV, mono, 16 kHz: the meeting's audio on disk. Written as it records, so a crash,
 /// sleep or quit loses nothing, and read back a chunk at a time, so a long meeting never sits in RAM.
@@ -196,6 +198,9 @@ public struct LiveChunker: Sendable {
 
     public init(maxChunk: Int = AudioChunker.maxChunk) { self.maxChunk = maxChunk }
 
+    /// The chunk still open (speech not yet sent for decoding), for the live draft.
+    public var open: Range<Int>? { current }
+
     /// A finished VAD segment. Returns the chunks it closes.
     public mutating func add(_ s: Segment) -> [ChunkPlan] {
         let r = max(0, s.start - AudioChunker.pad)..<(s.end + AudioChunker.pad)
@@ -295,39 +300,143 @@ public struct SilenceWatch: Sendable {
     }
 }
 
-/// Audio from a Core Audio device as interleaved Float32 buffers -> mono.
+/// One Core Audio IO cycle's interleaved Float32 buffers -> mono, a frame at a time and without
+/// allocating, so it can run on the real-time IO thread.
 public enum Downmix {
-    /// Average of every channel of an interleaved buffer.
-    public static func average(_ interleaved: UnsafeBufferPointer<Float>, channels: Int) -> [Float] {
-        guard channels > 1 else { return Array(interleaved) }
-        let frames = interleaved.count / channels
-        var out = [Float](repeating: 0, count: frames)
-        let scale = 1 / Float(channels)
-        for f in 0..<frames {
-            var sum: Float = 0
-            for c in 0..<channels { sum += interleaved[f * channels + c] }
-            out[f] = sum * scale
-        }
-        return out
+    /// A buffer that holds `frames` frames of audio (a cycle's buffers all should; any that don't
+    /// are left out of the mix).
+    @inlinable public static func usable(_ b: AudioBuffer, frames: Int) -> Bool {
+        b.mData != nil && b.mNumberChannels > 0 && Int(b.mDataByteSize) / MemoryLayout<Float>.size / Int(b.mNumberChannels) == frames
     }
 
-    /// The first channel of an interleaved buffer (a mic's channel 1, like dictation hears it).
-    public static func first(_ interleaved: UnsafeBufferPointer<Float>, channels: Int) -> [Float] {
-        guard channels > 1 else { return Array(interleaved) }
-        return stride(from: 0, to: interleaved.count - channels + 1, by: channels).map { interleaved[$0] }
+    /// The frame count of the first buffer in `buffers` that holds audio, and how many channels the
+    /// usable ones have in all; nil if none holds audio.
+    @inlinable public static func shape(_ list: UnsafeMutableAudioBufferListPointer, _ buffers: Range<Int>) -> (frames: Int, channels: Int)? {
+        var frames = -1, channels = 0
+        for i in buffers where i < list.count {
+            let b = list[i]
+            guard b.mData != nil, b.mNumberChannels > 0 else { continue }
+            if frames < 0 { frames = Int(b.mDataByteSize) / MemoryLayout<Float>.size / Int(b.mNumberChannels) }
+            if usable(b, frames: frames) { channels += Int(b.mNumberChannels) }
+        }
+        return frames > 0 && channels > 0 ? (frames, channels) : nil
+    }
+
+    /// Frame `f` of `buffers`: the average of every channel of the usable ones (a tap's channels).
+    @inlinable public static func average(_ list: UnsafeMutableAudioBufferListPointer, _ buffers: Range<Int>, shape: (frames: Int, channels: Int), frame f: Int) -> Float {
+        var sum: Float = 0
+        for i in buffers where i < list.count {
+            let b = list[i]
+            guard usable(b, frames: shape.frames), let data = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let n = Int(b.mNumberChannels)
+            for c in 0..<n { sum += data[f * n + c] }
+        }
+        return sum / Float(shape.channels)
+    }
+
+    /// Frame `f`'s first channel of buffer `i` (a mic's channel 1, as dictation hears it).
+    @inlinable public static func first(_ list: UnsafeMutableAudioBufferListPointer, _ i: Int, frame f: Int) -> Float {
+        let b = list[i]
+        return b.mData!.assumingMemoryBound(to: Float.self)[f * Int(b.mNumberChannels)]
     }
 
     /// Which of an aggregate device's input buffers hold the tap: the last ones, `wanted` channels in
     /// all. The aggregate clocks off the output device, and if that device also has inputs (a
     /// headset), their buffers come first. nil if the buffers don't add up.
-    public static func tailBuffers(channelCounts: [Int], wanted: Int) -> Range<Int>? {
+    @inlinable public static func tailBuffers(_ list: UnsafeMutableAudioBufferListPointer, wanted: Int) -> Range<Int>? {
         var channels = 0
-        var i = channelCounts.count
+        var i = list.count
         while i > 0, channels < wanted {
             i -= 1
-            channels += channelCounts[i]
+            channels += Int(list[i].mNumberChannels)
         }
-        return channels == wanted && i < channelCounts.count ? i..<channelCounts.count : nil
+        return channels == wanted && i < list.count ? i..<list.count : nil
+    }
+}
+
+/// Hands audio from Core Audio's real-time IO thread to an ordinary queue. The IO thread must not
+/// allocate, lock or dispatch (any of them can wait on another thread, and a late IO cycle drops
+/// audio for every app on the device, dictation included), so it writes into this fixed ring and
+/// a timer on the reader's queue drains it. One writer, one reader, no locks.
+public final class CaptureRing: @unchecked Sendable {
+    /// One IO cycle: its frames and when they were captured.
+    public struct Cycle: Equatable, Sendable {
+        public let frames: Int
+        public let hostTime: UInt64
+        public let first: Bool
+        public init(frames: Int, hostTime: UInt64, first: Bool) {
+            self.frames = frames
+            self.hostTime = hostTime
+            self.first = first
+        }
+    }
+
+    private let samples: UnsafeMutablePointer<Float>
+    private let sampleMask: Int
+    private let cycles: UnsafeMutablePointer<Cycle>
+    private let cycleMask: Int
+    // Running totals: the writer moves the written ones, the reader the read ones.
+    private let samplesWritten = Atomic<Int>(0), samplesRead = Atomic<Int>(0)
+    private let cyclesWritten = Atomic<Int>(0), cyclesRead = Atomic<Int>(0)
+    private let refused = Atomic<Int>(0)
+
+    /// Room for at least `samples` samples and `cycles` cycles (both rounded up to a power of two).
+    public init(samples: Int, cycles: Int = 1024) {
+        let s = Self.powerOfTwo(atLeast: samples), c = Self.powerOfTwo(atLeast: cycles)
+        self.samples = .allocate(capacity: s)
+        self.samples.initialize(repeating: 0, count: s)
+        self.cycles = .allocate(capacity: c)
+        self.cycles.initialize(repeating: Cycle(frames: 0, hostTime: 0, first: false), count: c)
+        sampleMask = s - 1
+        cycleMask = c - 1
+    }
+
+    deinit {
+        samples.deallocate()
+        cycles.deallocate()
+    }
+
+    private static func powerOfTwo(atLeast n: Int) -> Int {
+        var p = 1
+        while p < max(1, n) { p <<= 1 }
+        return p
+    }
+
+    /// Writer (IO thread): a cycle of `frames` mono samples, sample `f` being `sample(f)`. False,
+    /// and nothing written, when the reader is so far behind that it doesn't fit.
+    @discardableResult
+    public func write(frames: Int, hostTime: UInt64, first: Bool, _ sample: (Int) -> Float) -> Bool {
+        let sw = samplesWritten.load(ordering: .relaxed), cw = cyclesWritten.load(ordering: .relaxed)
+        guard frames > 0, frames <= sampleMask + 1 - (sw - samplesRead.load(ordering: .acquiring)),
+              cw - cyclesRead.load(ordering: .acquiring) <= cycleMask else {
+            refused.add(1, ordering: .relaxed)
+            return false
+        }
+        for f in 0..<frames { samples[(sw + f) & sampleMask] = sample(f) }
+        cycles[cw & cycleMask] = Cycle(frames: frames, hostTime: hostTime, first: first)
+        samplesWritten.store(sw + frames, ordering: .releasing)
+        cyclesWritten.store(cw + 1, ordering: .releasing)
+        return true
+    }
+
+    /// Reader: every cycle written so far, oldest first. Returns how many cycles didn't fit since
+    /// the last drain (their audio is lost; the next cycle's host time shows the gap).
+    public func drain(_ body: (Cycle, [Float]) -> Void) -> Int {
+        let cw = cyclesWritten.load(ordering: .acquiring)
+        var cr = cyclesRead.load(ordering: .relaxed), sr = samplesRead.load(ordering: .relaxed)
+        while cr < cw {
+            let cycle = cycles[cr & cycleMask]
+            let mono = [Float](unsafeUninitializedCapacity: cycle.frames) { out, n in
+                for i in 0..<cycle.frames { out[i] = samples[(sr + i) & sampleMask] }
+                n = cycle.frames
+            }
+            sr += cycle.frames
+            cr += 1
+            samplesRead.store(sr, ordering: .releasing)
+            cyclesRead.store(cr, ordering: .releasing)
+            body(cycle, mono)
+        }
+        return refused.exchange(0, ordering: .relaxed)
     }
 }
 

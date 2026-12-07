@@ -39,7 +39,8 @@ enum Headless {
         let cpp = Recognizers.whisperCppModel(spec, modelsRoot: modelsRoot) != nil
         let chunks = DecodePlan.chunks(samples: samples, segments: segments(samples, modelsRoot: modelsRoot),
                                        whisper: spec.kind == .hindiEnglish, language: spec.language, tokenBudget: !cpp)
-        return HallucinationFilter.clean(chunks.map { rec.transcribe($0, prompt: prompt) }.joined(separator: " "), speechMillis: 5000)
+        return HallucinationFilter.clean(chunks.map { rec.transcribeDictation($0, prompt: prompt, language: spec.language, shortWindow: !spec.translating) }
+            .joined(separator: " "), speechMillis: 5000)
     }
 
     /// `--translate` (type Hindi as English, like the app's Translate to English switch) can go
@@ -152,7 +153,7 @@ enum Headless {
     }
 
     /// VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>]
-    ///                     [--no-echo-filter] [--devanagari]
+    ///                     [--no-echo-filter] [--devanagari] [--detect]
     /// The whole meeting pipeline on two recordings, exactly as the app runs it: WAVs written as they
     /// "record", VAD per channel, live chunks decoded one at a time through SpeechHost, per-chunk
     /// filters, meeting clean-up, echo de-dup, merge, transcript.md/json and meeting.json. The audio is
@@ -173,7 +174,7 @@ enum Headless {
             i += 1
         }
         guard positional.count >= 2 else {
-            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--devanagari]")
+            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--no-voice-prints] [--devanagari] [--detect]")
             exit(2)
         }
         let models = positional.count > 2 ? URL(fileURLWithPath: positional[2]) : SharedModels.folder(home: ModelStore.realHome)
@@ -186,9 +187,12 @@ enum Headless {
             guard let vad = vadModel(models) else { throw EngineError("No Silero VAD (models/vad, VOICETYPE_VAD or vendor/silero_vad.onnx).") }
             let whisper = ModelLayout.whisperCpp(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
                 || ModelLayout.whisper(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
-            let spec = whisper ? EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
+            var spec = whisper ? EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
                                : EngineSpec(kind: .fastEnglish, language: "en")
             let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models) != nil
+            // "Both" in Latin script is Hinglish, as in the app (AppSettings.meetingSpec); --detect: per-chunk language.
+            let hinglish = cpp && language == "auto" && script == .latin && !all.contains("--detect")
+            if hinglish { spec.language = "en" }
 
             let start = Date()
             let folder = out ?? FileManager.default.temporaryDirectory.appendingPathComponent("VoiceType-meeting-\(Int(start.timeIntervalSince1970))")
@@ -206,9 +210,17 @@ enum Headless {
             }
             warm.wait()
 
-            let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt(), cleanup: MeetingCleanup(script: script),
+            let terms = ProcessInfo.processInfo.environment["VOICETYPE_PROMPT"]?.components(separatedBy: ",") ?? []
+            let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: WhisperPrompt.meeting(terms, hinglish: hinglish), cleanup: MeetingCleanup(script: script),
                                                 vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish)
             let pipeline = try MeetingPipeline(config: config, speech: speech, startHostTime: nil)
+            if speed != nil { // fed in real time: show the live drafts too
+                let fedAt = Date()
+                pipeline.onDraft = { ch, d in
+                    print(String(format: "DRAFT\t%.1fs\t%@\t%@", Date().timeIntervalSince(fedAt), ch.rawValue, d?.text ?? "(cleared)"))
+                }
+                pipeline.startDrafts()
+            }
             let block = sampleRate / 4
             let length = max(mic.count, system.count)
             let fed = Date()
@@ -227,16 +239,20 @@ enum Headless {
             let finished = MeetingPipeline.write(outcome, info: info, folder: folder, echoFilter: echo, keepAudio: true, stoppedAt: stopped)
             let total = Date().timeIntervalSince(fed)
             let t0 = Date()
+            AppSettings.registerDefaults()
+            if all.contains("--no-voice-prints") { // as with "Remember voices" off
+                AppSettings.d.setVolatileDomain([Key.meetingRememberVoices: false], forName: UserDefaults.argumentDomain)
+            }
             let voices = MeetingSpeakers.identify(folder: folder)?.speakers ?? 0
             let speakerSeconds = Date().timeIntervalSince(t0)
             print((try? String(contentsOf: folder.appendingPathComponent(MeetingFiles.transcriptMarkdown), encoding: .utf8)) ?? "(no transcript.md)")
             print(String(format: "SPEAKERS\tvoices=%d\ttime=%.2fs\tmodels=%@", voices, speakerSeconds, MeetingSpeakers.models == nil ? "missing" : "ok"))
             let speechSeconds = outcome.speechSeconds.values.reduce(0, +)
-            print(String(format: "MEETING\tengine=%@\tlang=%@\taudio=%.1fs\tspeech=me %.1fs + others %.1fs\tchunks=%d\tdecode=%.2fs\tRTF=%.3f\tspeechRTF=%.3f\ttail=%.2fs\twall=%.2fs\tload=%.2fs\twords=%d\techoRemoved=%d\tstatus=%@\tfolder=%@",
+            print(String(format: "MEETING\tengine=%@\tlang=%@\taudio=%.1fs\tspeech=me %.1fs + others %.1fs\tchunks=%d\tdecode=%.2fs\tRTF=%.3f\tspeechRTF=%.3f\ttail=%.2fs\twall=%.2fs\tload=%.2fs\twords=%d\techoRemoved=%d\tdrafts=%d\tdraftDecode=%.2fs\tstatus=%@\tfolder=%@",
                          outcome.engine, language, outcome.durationSeconds, outcome.speechSeconds[.me] ?? 0, outcome.speechSeconds[.others] ?? 0,
                          outcome.chunks, finished.decodeSeconds, finished.rtf ?? 0, finished.decodeSeconds / max(speechSeconds, 0.001),
                          finished.tailSeconds ?? 0, total, Double(loadMillis) / 1000, finished.wordCount, finished.echoLinesRemoved,
-                         finished.status.rawValue, folder.path))
+                         outcome.draftDecodes, Double(outcome.draftMillis) / 1000, finished.status.rawValue, folder.path))
             speech.releaseAndWait()
         } catch {
             print("MEETING FAILED: \(error.localizedDescription)")

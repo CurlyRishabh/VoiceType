@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VoiceTypeCore
 
 /// Owns the loaded speech model. Load, decode and release all run on ONE serial queue, so an idle
@@ -27,6 +28,8 @@ final class SpeechHost {
     private(set) var loadedName: String?
     private(set) var lastLanguage: String?
     var isRecording: () -> Bool = { false }
+    /// A dictation is recording or being transcribed (any thread): meeting drafts wait for it.
+    let dictating = Atomic<Bool>(false)
     /// A meeting is recording: keep the model (no idle release, no release on a memory *warning*).
     private var held = false
     /// While held: the meeting's model, kept loaded while a dictation uses another engine (Moonshine
@@ -74,7 +77,8 @@ final class SpeechHost {
                 let start = DispatchTime.now()
                 let engine = self.engine!
                 self.lastLanguage = spec.language
-                let text = chunks.map { engine.transcribe($0, prompt: prompt, language: spec.language) }.joined(separator: " ")
+                let text = chunks.map { engine.transcribeDictation($0, prompt: prompt, language: spec.language, shortWindow: !spec.translating) }
+                    .joined(separator: " ")
                     .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
                     .trimmingCharacters(in: .whitespaces)
                 let decode = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
@@ -101,7 +105,10 @@ final class SpeechHost {
         let engine: String
     }
 
-    func transcribeTimed(_ spec: EngineSpec, samples: [Float], prompt: String?,
+    /// `draft`: a live draft (cheaper decode where the engine allows). `language`: decode in this
+    /// language instead of picking one, when the spec says "Both" and the engine takes the language
+    /// per call (a draft reuses the language of its channel's last final chunk).
+    func transcribeTimed(_ spec: EngineSpec, samples: [Float], prompt: String?, draft: Bool = false, language hint: String? = nil,
                          completion: @escaping (Result<TimedChunk, Error>) -> Void) {
         queue.async {
             guard !self.closing else { return }
@@ -109,7 +116,10 @@ final class SpeechHost {
                 let load = try self.ensureLoaded(spec)
                 let start = DispatchTime.now()
                 let engine = self.engine!
-                let r = try engine.transcribeTimed(samples, prompt: prompt, language: spec.language)
+                var language = spec.language
+                if language.isEmpty, engine.languagePerCall, let hint, !hint.isEmpty { language = hint }
+                let r = draft ? try engine.transcribeDraft(samples, prompt: prompt, language: language)
+                              : try engine.transcribeTimed(samples, prompt: prompt, language: language)
                 self.lastLanguage = r.language
                 let decode = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
                 self.scheduleIdleRelease()

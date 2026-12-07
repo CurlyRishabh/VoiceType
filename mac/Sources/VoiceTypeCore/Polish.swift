@@ -49,8 +49,13 @@ public enum PolishPrompt {
         return ""
     }
 
+    /// `text` adds a line on how to write Hindi words when the text has them.
+    public static func instructions(style: PolishStyle, text: String = "", script: OutputScript) -> String {
+        [base, styleLine(style), scriptLine(text, script)].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
     public static func build(_ text: String, style: PolishStyle, script: OutputScript) -> PolishRequest {
-        let instr = [base, styleLine(style), scriptLine(text, script)].filter { !$0.isEmpty }.joined(separator: "\n")
+        let instr = instructions(style: style, text: text, script: script)
         return PolishRequest(instructions: instr, userMessage: "\(open)\n\(text)\n\(close)",
                              maxOutputTokens: min(max(text.u16len + 48, 48), 512))
     }
@@ -128,6 +133,17 @@ public struct CleanupResult: Sendable, Equatable {
     public let polished: Bool
     public var polishMillis: Int = 0
     public var fallbackReason: String? = nil
+
+    /// A long dictation cleaned up part by part (each part while you were still speaking), as one
+    /// result. `polishMillis` is the last part's: the polish you waited for after you stopped.
+    public static func joined(_ parts: [CleanupResult], separator: String) -> CleanupResult {
+        let kept = parts.filter { !$0.text.isEmpty }
+        guard kept.count > 1 else { return kept.first ?? CleanupResult(raw: "", stage1: "", text: "", polished: false) }
+        let text: (KeyPath<CleanupResult, String>) -> String = { k in kept.map { $0[keyPath: k] }.joined(separator: separator) }
+        let reasons = Array(Set(kept.compactMap(\.fallbackReason))).sorted()
+        return CleanupResult(raw: text(\.raw), stage1: text(\.stage1), text: text(\.text), polished: kept.contains { $0.polished },
+                             polishMillis: kept.last?.polishMillis ?? 0, fallbackReason: reasons.isEmpty ? nil : reasons.joined(separator: "; "))
+    }
 }
 
 /// raw -> (Devanagari->Latin) -> Stage 1 -> optional Stage 2 with a hard timeout and sanity guard.

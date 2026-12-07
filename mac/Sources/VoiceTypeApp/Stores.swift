@@ -29,7 +29,10 @@ enum Key {
     static let meetingMaxMinutes = "meeting_max_minutes"     // 30 | 60 | 120 | 180
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep
     static let meetingCallDetection = "meeting_call_detection" // off | ask | auto
+    static let meetingLanguage = "meeting_language"           // en | hi | auto (English + Hindi: Hinglish in Latin script)
     static let meetingSpeakers = "meeting_speakers"           // tell the other people on a call apart by voice
+    static let meetingRememberVoices = "meeting_remember_voices" // name speakers from voices named before (prints stay on this Mac)
+    static let meetingScreenNames = "meeting_screen_names"   // read who is speaking from the Teams / Slack window
     static let learnCorrections = "learn_corrections"         // add words you fix after dictating to the Dictionary
     static let screenNames = "screen_names"                   // names on screen as spelling hints for the speech model
     static let meetingHideFromCapture = "meeting_hide_from_capture" // flow bar + windows hidden from screen sharing while recording
@@ -49,7 +52,7 @@ enum AppSettings {
             Key.capitalize: true, Key.finalPunct: true, Key.polish: true, Key.polishStyle: "casual",
             Key.hotkey: 0, Key.history: true, Key.keepRecordings: false, Key.showHUD: true,
             Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
-            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true,
+            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.meetingLanguage: "auto", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
             Key.style(.messages): StyleChoice.casual.rawValue, Key.style(.email): StyleChoice.formal.rawValue,
             Key.style(.notes): StyleChoice.notes.rawValue, Key.style(.other): StyleChoice.off.rawValue,
@@ -76,7 +79,7 @@ enum AppSettings {
     /// trained for it; Apple's on-device model translated better but refused harmless sentences.)
     /// nil when there is nothing to translate (English only, or the switch is off).
     static func translatingSpec(_ language: String, translate: Bool) -> EngineSpec? {
-        translate && language != "en" ? EngineSpec(kind: .hindiEnglish, language: "en") : nil
+        translate && language != "en" ? EngineSpec(kind: .hindiEnglish, language: "en", translating: true) : nil
     }
 
     /// The configured engine, but for English falls back to whichever model is actually imported
@@ -89,13 +92,27 @@ enum AppSettings {
         return s
     }
 
-    /// The engine for meetings: Whisper (whisper.cpp when imported) in the language setting. Never
+    /// The meetings' own language setting (calls are often in Hindi and English even when you dictate in English).
+    static var meetingLanguage: String { d.string(forKey: Key.meetingLanguage) ?? "auto" }
+
+    /// "English + Hindi" meetings in Latin script are Hinglish: Whisper told the speech is English,
+    /// with a Hinglish prompt (`WhisperPrompt.hinglish`). In Devanagari, Hindi is detected per chunk.
+    static func meetingHinglish(_ language: String) -> Bool {
+        language == "auto" && OutputScript(rawValue: d.string(forKey: Key.script) ?? "") ?? .latin == .latin
+    }
+
+    /// The engine for meetings: Whisper (whisper.cpp when imported) in the meeting language. Never
     /// "Translate to English": a meeting is transcribed as spoken. Only Moonshine imported: English
     /// meetings with chunk-level times. nil when no model can do it.
-    /// `language`: "en", "hi" or "auto"; nil = the language setting.
+    /// `language`: "en", "hi" or "auto"; nil = the meeting language setting.
     static func meetingSpec(_ models: ModelStore, language: String? = nil) -> EngineSpec? {
-        let language = language ?? d.string(forKey: Key.language) ?? "en"
-        if models.isReady(.whisper) { return EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language) }
+        let language = language ?? meetingLanguage
+        if models.isReady(.whisper) {
+            let spec = EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
+            // The prompt needs whisper.cpp (sherpa-onnx Whisper takes none, and would translate).
+            let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
+            return meetingHinglish(language) && cpp ? EngineSpec(kind: .hindiEnglish, language: "en") : spec
+        }
         if language == "en", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
         return nil
     }
