@@ -223,7 +223,8 @@ final class SherpaDiarizer {
     private let sd: OpaquePointer
 
     /// `threshold`: clustering distance when the number of people isn't known (lower = more speakers).
-    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5) {
+    /// `clusters`: the number of voices when it is known (from the call app's screen), else -1.
+    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5, clusters: Int = -1) {
         let s = CStrings()
         var config = SherpaOnnxOfflineSpeakerDiarizationConfig()
         config.segmentation.pyannote.model = s(segmentation.path)
@@ -232,7 +233,7 @@ final class SherpaDiarizer {
         config.embedding.model = s(embedding.path)
         config.embedding.num_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
         config.embedding.provider = s("cpu")
-        config.clustering.num_clusters = -1
+        config.clustering.num_clusters = Int32(clusters)
         config.clustering.threshold = threshold
         config.min_duration_on = 0.3
         config.min_duration_off = 0.5
@@ -337,8 +338,19 @@ enum MeetingSpeakers {
             NSLog("VoiceType meeting: speaker models failed to load")
             return nil
         }
-        let turns = timeline.original(diarizer.process(samples))
-        var (labelled, count) = SpeakerAssign.assign(segments, turns: turns)
+        var (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+        // More voices than the call app showed people speaking: one person split by the voice
+        // models (call audio, a voice that changes as they talk). The screen's count wins.
+        let sightings = MeetingVoiceFiles.readSightings(folder)
+        let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
+        if screenNames, let seen = ScreenSpeakers.othersSeen(segments: segments, sightings: sightings), count > seen {
+            NSLog("VoiceType meeting: %d voices, but the call app showed %d people: using %d", count, seen, seen)
+            if seen == 1 {
+                count = 1
+            } else if let fixed = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding, clusters: seen) {
+                (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(fixed.process(samples)))
+            }
+        }
         // One other person: still a voice (1), so it can be named and remembered.
         if count == 1 {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
@@ -350,8 +362,7 @@ enum MeetingSpeakers {
             found.prints = voicePrints(labelled, reader: reader, printer: printer)
         }
         // Names: the call app's screen first (it knows who is talking), then remembered voices.
-        let sightings = MeetingVoiceFiles.readSightings(folder)
-        if !sightings.isEmpty, AppSettings.d.bool(forKey: Key.meetingScreenNames) {
+        if screenNames {
             found.names = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
         }
         if remember {

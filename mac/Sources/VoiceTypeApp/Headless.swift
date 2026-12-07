@@ -153,7 +153,7 @@ enum Headless {
     }
 
     /// VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>]
-    ///                     [--no-echo-filter] [--devanagari]
+    ///                     [--no-echo-filter] [--devanagari] [--detect]
     /// The whole meeting pipeline on two recordings, exactly as the app runs it: WAVs written as they
     /// "record", VAD per channel, live chunks decoded one at a time through SpeechHost, per-chunk
     /// filters, meeting clean-up, echo de-dup, merge, transcript.md/json and meeting.json. The audio is
@@ -174,7 +174,7 @@ enum Headless {
             i += 1
         }
         guard positional.count >= 2 else {
-            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--no-voice-prints] [--devanagari]")
+            print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--no-voice-prints] [--devanagari] [--detect]")
             exit(2)
         }
         let models = positional.count > 2 ? URL(fileURLWithPath: positional[2]) : SharedModels.folder(home: ModelStore.realHome)
@@ -187,9 +187,12 @@ enum Headless {
             guard let vad = vadModel(models) else { throw EngineError("No Silero VAD (models/vad, VOICETYPE_VAD or vendor/silero_vad.onnx).") }
             let whisper = ModelLayout.whisperCpp(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
                 || ModelLayout.whisper(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
-            let spec = whisper ? EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
+            var spec = whisper ? EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
                                : EngineSpec(kind: .fastEnglish, language: "en")
             let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models) != nil
+            // "Both" in Latin script is Hinglish, as in the app (AppSettings.meetingSpec); --detect: per-chunk language.
+            let hinglish = cpp && language == "auto" && script == .latin && !all.contains("--detect")
+            if hinglish { spec.language = "en" }
 
             let start = Date()
             let folder = out ?? FileManager.default.temporaryDirectory.appendingPathComponent("VoiceType-meeting-\(Int(start.timeIntervalSince1970))")
@@ -207,7 +210,8 @@ enum Headless {
             }
             warm.wait()
 
-            let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt(), cleanup: MeetingCleanup(script: script),
+            let terms = ProcessInfo.processInfo.environment["VOICETYPE_PROMPT"]?.components(separatedBy: ",") ?? []
+            let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: WhisperPrompt.meeting(terms, hinglish: hinglish), cleanup: MeetingCleanup(script: script),
                                                 vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish)
             let pipeline = try MeetingPipeline(config: config, speech: speech, startHostTime: nil)
             if speed != nil { // fed in real time: show the live drafts too

@@ -340,7 +340,25 @@ public struct MeetingCleanup: Sendable {
 
     /// `previous`: the text just before this on the same channel (decides the first capital).
     public func clean(_ text: String, previous: String?) -> String {
-        let scripted = script == .latin ? Transliterator.toLatin(text) : text
+        let scripted = script == .latin ? Self.foldStrayLetters(Transliterator.toLatin(text)) : text
         return RuleCleaner().clean(scripted, options(startsSentence: TextJoin.startsSentence(previous)))
+    }
+
+    /// Letters of other scripts that Whisper slips into Hinglish ("ڈaq", "uđthana") → plain Latin
+    /// ("daq", "udthana"). Accented Latin letters in names ("José") stay; Devanagari is handled by
+    /// `Transliterator` before this.
+    public static func foldStrayLetters(_ text: String) -> String {
+        func stray(_ c: Unicode.Scalar) -> Bool {
+            guard c.properties.isAlphabetic, !c.isASCII else { return false }
+            let v = c.value
+            if v == 0x0111 || v == 0x0110 { return true } // đ Đ: Vietnamese, never in English or Hinglish
+            return !(0x00C0...0x024F).contains(v) && !(0x1E00...0x1EFF).contains(v) && !(0x0900...0x097F).contains(v)
+        }
+        guard text.unicodeScalars.contains(where: stray) else { return text }
+        return text.split(separator: " ", omittingEmptySubsequences: false).map { word -> String in
+            guard word.unicodeScalars.contains(where: stray) else { return String(word) }
+            let latin = String(word).applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? String(word)
+            return String(String.UnicodeScalarView(latin.unicodeScalars.filter { !stray($0) }))
+        }.joined(separator: " ")
     }
 }

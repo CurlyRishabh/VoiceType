@@ -7,6 +7,16 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
     TranscriptSegment(start: start, end: end, channel: ch, text: text, language: "en")
 }
 
+@Suite struct StrayLetterTests {
+    /// Letters of other scripts Whisper slips into Hinglish become plain Latin; names keep accents.
+    @Test func foldsStrayLetters() {
+        #expect(MeetingCleanup.foldStrayLetters("Uđkkar, ڈaq kar") == "Udkkar, daq kar")
+        #expect(MeetingCleanup.foldStrayLetters("José said kal tak") == "José said kal tak")
+        #expect(MeetingCleanup.foldStrayLetters("plain text, 9 emails") == "plain text, 9 emails")
+        #expect(MeetingCleanup(script: .latin).clean("acknowledge uđthana hai", previous: nil) == "Acknowledge udthana hai")
+    }
+}
+
 @Suite struct MeetingTranscriptTests {
     @Test func mergesConsecutiveSameSpeakerInTimeOrder() {
         let lines = MeetingTranscript.lines([

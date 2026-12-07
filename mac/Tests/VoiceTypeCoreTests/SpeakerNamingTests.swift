@@ -180,6 +180,22 @@ import Testing
         #expect(ScreenSpeakers.names(segments: segs, sightings: one) == [1: "Priya Shah"])
     }
 
+    /// A Slack huddle with one other person: the screen shows one name (and mine while I talk),
+    /// so at most one voice among the others. An app the screen can't read gives no count.
+    @Test func countsOthersSeenOnScreen() {
+        let segs = [o(0, 20, 1), o(30, 50, 2), TranscriptSegment(start: 20, end: 30, channel: .me, text: "hi")]
+        var s = (1...19).map { ScreenSighting(at: Double($0), names: ["Rishabh"]) }
+        s += (31...49).map { ScreenSighting(at: Double($0), names: $0 % 5 == 0 ? [] : ["Rishabh"]) }
+        s += (21...29).map { ScreenSighting(at: Double($0), names: ["Ganapathi"]) }
+        #expect(ScreenSpeakers.othersSeen(segments: segs, sightings: s) == 1)
+        let two = s + [ScreenSighting(at: 40.5, names: ["Priya"]), ScreenSighting(at: 41.5, names: ["Priya"])]
+        #expect(ScreenSpeakers.othersSeen(segments: segs, sightings: two) == 2)
+        // Nobody shown in most polls while they talk: the screen can't tell.
+        let blank = (1...49).map { ScreenSighting(at: Double($0), names: $0 < 8 ? ["Rishabh"] : []) }
+        #expect(ScreenSpeakers.othersSeen(segments: segs, sightings: blank) == nil)
+        #expect(ScreenSpeakers.othersSeen(segments: segs, sightings: []) == nil)
+    }
+
     @Test func tooFewSightingsGiveNoName() {
         let n = ScreenSpeakers.names(segments: [o(0, 10, 1)], sightings: [ScreenSighting(at: 2, names: ["Priya"])])
         #expect(n.isEmpty)

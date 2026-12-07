@@ -313,6 +313,28 @@ public enum ScreenSpeakers {
         return Set(side.filter { $0.value.me >= 3 && $0.value.me > $0.value.others }.keys)
     }
 
+    /// How many other people the call app showed speaking: names lit up at least twice while the
+    /// others talked (stuck names and yours left out). nil when the screen can't tell: fewer than
+    /// `minSilentPolls` polls during their speech, or someone shown in under half of them (an app
+    /// whose marks VoiceType can't read, a window it can't see). The voice models split one person
+    /// on a call line into several (a Slack huddle with one other person: 6 voices); this caps them.
+    public static func othersSeen(segments: [TranscriptSegment], sightings: [ScreenSighting]) -> Int? {
+        let others = segments.filter { $0.channel == .others }
+        let excluded = stuckNames(sightings: sightings, others: others).union(myNames(sightings: sightings, segments: segments))
+        let speech = Coverage(others, margin: 0)
+        var polls = 0, shown = 0
+        var counts: [String: Int] = [:]
+        for s in sightings where speech.contains(s.at) {
+            polls += 1
+            let names = Set(s.names.map { $0.lowercased() }).subtracting(excluded)
+            if !names.isEmpty { shown += 1 }
+            for n in names { counts[n, default: 0] += 1 }
+        }
+        guard polls >= minSilentPolls, shown * 2 >= polls else { return nil }
+        let people = counts.values.filter { $0 >= 2 }.count
+        return people > 0 ? people : nil
+    }
+
     /// A name per voice among the others (segments' `voice`, 0 for Others not told apart). A voice
     /// gets the name the screen showed most while it spoke, when that is at least `minVotes`
     /// sightings and over half of its votes; each name goes to one voice. Stuck names and yours never count.

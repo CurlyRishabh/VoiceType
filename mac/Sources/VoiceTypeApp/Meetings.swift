@@ -320,7 +320,7 @@ final class MeetingController: ObservableObject {
 
         let start = Date()
         var info = MeetingInfo(title: startTitle, startedAt: start)
-        info.languageSetting = UserDefaults.standard.string(forKey: Key.language) ?? "en"
+        info.languageSetting = AppSettings.meetingLanguage
         info.model = Self.modelName(spec, models)
         info.audioKept = AppSettings.meetingKeepsAudio
         let folder: URL
@@ -329,7 +329,7 @@ final class MeetingController: ObservableObject {
             folder = try store.create(start: start, title: info.title)
             do {
                 try MeetingFiles.writeInfo(info, to: folder)
-                pipeline = try MeetingPipeline(config: config(folder, spec, vad), speech: speech, startHostTime: AudioGetCurrentHostTime())
+                pipeline = try MeetingPipeline(config: config(folder, spec, vad, language: info.languageSetting), speech: speech, startHostTime: AudioGetCurrentHostTime())
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
@@ -411,11 +411,13 @@ final class MeetingController: ObservableObject {
         (try? store.root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
     }
 
-    private func config(_ folder: URL, _ spec: EngineSpec, _ vad: URL) -> MeetingPipeline.Config {
+    /// `language`: the meeting's language setting ("en", "hi", "auto").
+    private func config(_ folder: URL, _ spec: EngineSpec, _ vad: URL, language: String) -> MeetingPipeline.Config {
         let dictionary = AppSettings.dictionary
         let script = OutputScript(rawValue: UserDefaults.standard.string(forKey: Key.script) ?? "") ?? .latin
         let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
-        return MeetingPipeline.Config(folder: folder, spec: spec, prompt: WhisperPrompt.build(dictionary.entries.map(\.to)),
+        let prompt = WhisperPrompt.meeting(dictionary.entries.map(\.to), hinglish: cpp && spec.language == "en" && AppSettings.meetingHinglish(language))
+        return MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt,
                                       cleanup: MeetingCleanup(script: script, dictionary: dictionary), vadModel: vad,
                                       tokenBudget: !cpp && spec.kind == .hindiEnglish)
     }
@@ -758,7 +760,7 @@ final class MeetingController: ObservableObject {
             recoverInterrupted()
             return
         }
-        guard let spec = AppSettings.meetingSpec(models), let vad = models.vadFile else { return } // next launch, with a model
+        guard let spec = AppSettings.meetingSpec(models, language: info.languageSetting), let vad = models.vadFile else { return } // next launch, with a model
         guard !MeetingFiles.audioFiles(entry.folder).isEmpty else {
             info.status = .failed
             info.error = "The recording’s audio files are missing."
@@ -784,7 +786,7 @@ final class MeetingController: ObservableObject {
                                     previous: MeetingInfo? = nil, done: @escaping (MeetingStore.Entry?) -> Void) {
         var info = info
         do {
-            let p = try MeetingPipeline(config: config(entry.folder, spec, vad), speech: speech, startHostTime: nil, writeAudio: false)
+            let p = try MeetingPipeline(config: config(entry.folder, spec, vad, language: info.languageSetting), speech: speech, startHostTime: nil, writeAudio: false)
             recoveryPipeline = p
             recoveringID = entry.id
             p.ingestRecordedAudio()

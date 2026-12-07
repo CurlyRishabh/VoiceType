@@ -245,7 +245,23 @@ public enum WhisperPrompt {
     /// The Dictionary's spellings (`terms`) and names from the screen (`extra`, at most
     /// `extraCharacters`). The names go first: Whisper keeps the end of a long prompt, so the
     /// Dictionary is what survives if it's cut.
-    public static func build(_ terms: [String], extra: [String]) -> String? {
+    public static func build(_ terms: [String], extra: [String]) -> String? { build(terms, extra: extra, budget: maxCharacters) }
+
+    /// Hinglish style for meetings in "English + Hindi": Whisper told the speech is English, with
+    /// Hindi in Latin script as the text before it. It then writes Hindi as Hinglish ("Haan bol
+    /// bhai, screen share dikh raha hai") and English as English, instead of translating Hindi to
+    /// English (English alone) or writing English words in Hindi spelling ("skreen shet", Hindi
+    /// detected per chunk, then Devanagari → Latin). Measured on a real Hindi-English huddle.
+    public static let hinglish = "Haan bhai, main bol raha tha ki ye issue kal tak fix ho jayega. Tu screen share kar de, main check karta hoon. Theek hai, phir call karte hain."
+
+    /// The meeting prompt: the Dictionary's spellings, then the Hinglish style when `hinglish`
+    /// (last: Whisper follows the text just before the speech most).
+    public static func meeting(_ terms: [String], hinglish: Bool) -> String? {
+        guard hinglish else { return build(terms) }
+        return (build(terms, extra: [], budget: maxCharacters - Self.hinglish.count - 1).map { $0 + " " } ?? "") + Self.hinglish
+    }
+
+    static func build(_ terms: [String], extra: [String], budget maxCharacters: Int) -> String? {
         var seen = Set<String>()
         func take(_ list: [String], budget: Int) -> [String] {
             var out: [String] = [], length = 0
@@ -278,6 +294,13 @@ public enum WhisperPrompt {
     /// glossary terms (at least two of them) as that echo. A single term on its own is kept: saying
     /// just "Cassie QC agent" is a real dictation.
     public static func isEcho(_ text: String, prompt: String) -> Bool {
+        var prompt = prompt
+        if let r = prompt.range(of: hinglish) {
+            // Read back from the Hinglish style (a few of its words in a row), or from the glossary.
+            let said = normalize(text)
+            if said.split(separator: " ").count >= 4, normalize(hinglish).contains(said) { return true }
+            prompt.removeSubrange(r)
+        }
         let terms = prompt.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty }
             .sorted { $0.count > $1.count }
         var rest = " " + normalize(text) + " "
@@ -318,5 +341,71 @@ public enum SharedModels {
     public static func isSameFolder(_ a: URL, _ b: URL) -> Bool {
         a.standardizedFileURL.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             == b.standardizedFileURL.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+}
+
+/// Splits a long dictation into parts that are transcribed and cleaned up while you keep talking, so
+/// little is left to do when you stop. A part is at least `minSamples` of audio and ends at a pause.
+/// Its text is cleaned up (polished) up to its last full stop; the unfinished sentence waits for the
+/// next part, so polish never sees half a sentence.
+public struct DictationParts: Sendable {
+    public var minSamples = sampleRate * 6
+    public private(set) var decodedUpTo = 0
+    private var segments: [Segment] = []
+    private var held = ""
+
+    public init() {}
+
+    /// A finished VAD segment. Returns the audio to decode now, with its speech segments (relative to
+    /// the range), if enough is waiting. The VAD finishes a segment only after 0.5 s of silence, so the
+    /// padding after it has already been recorded.
+    public mutating func segmentFinished(_ seg: Segment) -> (range: Range<Int>, segments: [Segment])? {
+        segments.append(seg)
+        guard seg.end - decodedUpTo >= minSamples else { return nil }
+        let r = decodedUpTo..<(seg.end + AudioChunker.pad)
+        decodedUpTo = r.upperBound
+        return (r, Self.relative(segments, to: r))
+    }
+
+    /// Segments clipped to `r`, relative to its start.
+    public static func relative(_ segs: [Segment], to r: Range<Int>) -> [Segment] {
+        segs.compactMap { s in
+            let a = max(s.start, r.lowerBound), b = min(s.end, r.upperBound)
+            return b > a ? Segment(start: a - r.lowerBound, length: b - a) : nil
+        }
+    }
+
+    /// A decoded part. Returns the text to clean up now: what is held, up to the last full stop.
+    public mutating func decoded(_ text: String) -> String? {
+        guard !text.isEmpty else { return nil }
+        held = [held, text].filter { !$0.isEmpty }.joined(separator: " ")
+        guard let cut = Self.lastSentenceEnd(held) else { return nil }
+        let done = String(held[..<cut]).trimmingCharacters(in: .whitespaces)
+        held = String(held[cut...]).trimmingCharacters(in: .whitespaces)
+        return done.isEmpty ? nil : done
+    }
+
+    /// When you stop: the held text and the rest.
+    public mutating func finish(_ tail: String) -> String {
+        defer { held = "" }
+        return [held, tail].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    static let enders: Set<Character> = [".", "?", "!", "।", "…"]
+    static let closers: Set<Character> = ["\"", "'", "”", "’", ")"]
+
+    /// Just after the last sentence end (with any closing quote) that a space or the end follows.
+    static func lastSentenceEnd(_ s: String) -> String.Index? {
+        var i = s.endIndex
+        while i > s.startIndex {
+            let j = s.index(before: i)
+            if enders.contains(s[j]) {
+                var end = i
+                while end < s.endIndex, closers.contains(s[end]) { end = s.index(after: end) }
+                if end == s.endIndex || s[end] == " " { return end }
+            }
+            i = j
+        }
+        return nil
     }
 }

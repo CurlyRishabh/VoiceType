@@ -139,7 +139,8 @@ public enum MeetingRender {
         ]
         var engine: [String] = []
         if !info.model.isEmpty { engine.append(info.model) }
-        let langs = (info.languages.isEmpty ? LanguageSelection.languages(for: info.languageSetting).sorted() : info.languages).map(languageName)
+        // "Both" in Latin script decodes as English with a Hinglish prompt: say what was asked for.
+        let langs = (info.languages.isEmpty || info.languageSetting == "auto" ? LanguageSelection.languages(for: info.languageSetting).sorted() : info.languages).map(languageName)
         engine.append(langs.joined(separator: " + "))
         engine.append("\(info.wordCount.formatted(.number.locale(Locale(identifier: "en_US")))) words")
         lines.append("- **Transcribed on this Mac:** " + engine.joined(separator: " · "))

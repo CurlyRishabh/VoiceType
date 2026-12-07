@@ -704,6 +704,7 @@ struct SettingsPane: View {
     @AppStorage(Key.meetingMaxMinutes) var meetingMaxMinutes = MeetingLimit.defaultMinutes
     @AppStorage(Key.meetingAudioDays) var meetingAudioDays = AppSettings.meetingAudioDays
     @AppStorage(Key.meetingCallDetection) var meetingCallDetection = "ask"
+    @AppStorage(Key.meetingLanguage) var meetingLanguage = "auto"
     @AppStorage(Key.meetingSpeakers) var meetingSpeakers = true
     @AppStorage(Key.meetingHideFromCapture) var meetingHideFromCapture = true
     @AppStorage(Key.meetingEchoFilter) var meetingEchoFilter = true
@@ -914,6 +915,15 @@ struct SettingsPane: View {
             }
             Picker("Maximum length", selection: $meetingMaxMinutes) {
                 ForEach(MeetingLimit.choices, id: \.self) { Text(MeetingLimit.title($0)).tag($0) }
+            }
+            Picker(selection: $meetingLanguage) {
+                Text("English").tag("en"); Text("हिंदी").tag("hi"); Text("English + Hindi").tag("auto")
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Meeting language")
+                    Text("Separate from dictation. English + Hindi writes Hindi as Hinglish (Latin script) and English as English, never translated; with Hindi in देवनागरी, Hindi lines are in Devanagari.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
             Toggle(isOn: $meetingEchoFilter) {
                 VStack(alignment: .leading, spacing: 2) {
