@@ -63,12 +63,7 @@ final class CallDetector {
 
     /// Call apps with microphone input running right now, VoiceType excluded.
     static func appsUsingMic() -> [CallApps.App] {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var addr = AudioDevices.address(kAudioHardwarePropertyProcessObjectList)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &objects) == noErr else { return [] }
+        let objects = AudioDevices.list(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList, AudioObjectID(0))
         let me = getpid()
         var out: [CallApps.App] = []
         for p in objects {

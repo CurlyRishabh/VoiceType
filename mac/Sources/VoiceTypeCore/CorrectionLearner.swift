@@ -155,19 +155,7 @@ public enum CorrectionLearner {
         guard !x.isEmpty, !y.isEmpty else { return false }
         if x == y { return true } // capitals or spacing only
         guard min(x.count, y.count) >= 3 else { return false } // "a" → "the" is an edit, not a name
-        let d = distance(x, y)
+        let d = ASRMetrics.editDistance(x, y)
         return Double(d) <= max(1, Double(max(x.count, y.count)) * 0.4) && x.first == y.first || d <= 1
-    }
-
-    static func distance(_ a: [Character], _ b: [Character]) -> Int {
-        var prev = Array(0...b.count)
-        for i in 1...a.count {
-            var cur = [i] + [Int](repeating: 0, count: b.count)
-            for j in 1...b.count {
-                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
-            }
-            prev = cur
-        }
-        return prev[b.count]
     }
 }

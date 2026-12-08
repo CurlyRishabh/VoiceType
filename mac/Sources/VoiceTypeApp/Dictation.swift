@@ -66,7 +66,6 @@ final class Dictation {
         self.polisher = polisher
         self.pipeline = CleanupPipeline(polisher: polisher, timeout: .seconds(3))
         self.history = history
-        speech.isRecording = { [weak self] in self?.recorder != nil }
     }
 
     var isRecording: Bool { recorder != nil }
@@ -112,12 +111,11 @@ final class Dictation {
 
         let front = NSWorkspace.shared.frontmostApplication
         let rec = Recorder(vadModel: models.vadFile)
-        rec.autoStop = false // you decide when to stop: release fn, or tap it in hands-free
         rec.maxDurationMillis = Self.holdLimitMillis
         rec.onLevel = { [weak self] in self?.onLevel?($0) }
         let gen = generation + 1
         generation = gen
-        rec.onAutoStop = { [weak self] _ in
+        rec.onAutoStop = { [weak self] in
             guard let self, self.generation == gen else { return }
             self.onEndedByItself?()
             self.finish()
@@ -233,13 +231,7 @@ final class Dictation {
         // Only the part not already transcribed in the background is left.
         let start = min(split.decodedUpTo, captured.samples.count)
         let rest = Array(captured.samples[start...])
-        let restSegments = captured.segments.map { segs in
-            segs.compactMap { s -> Segment? in
-                guard s.end > start else { return nil }
-                let a = max(s.start, start)
-                return Segment(start: a - start, length: s.end - a)
-            }
-        }
+        let restSegments = captured.segments.map { DictationParts.relative($0, to: start..<captured.samples.count) }
         if !captured.speechDetected && split.decodedUpTo == 0 {
             done(gen) { self.onMessage?("Didn't catch that") }
             return
@@ -266,7 +258,7 @@ final class Dictation {
         speech.transcribe(spec, chunks: chunks, audioMillis: rest.count * 1000 / sampleRate, prompt: vocabularyPrompt) { [weak self] result in
             DispatchQueue.main.async {
                 switch result {
-                case .success(let t): collect(t.text)
+                case .success(let text): collect(text)
                 case .failure(let e): self?.done(gen) { self?.onMessage?(e.localizedDescription) }
                 }
             }
@@ -317,7 +309,7 @@ final class Dictation {
         speech.transcribe(spec, chunks: chunks, audioMillis: samples.count * 1000 / sampleRate, prompt: vocabularyPrompt) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                let raw = (try? result.get()).map { HallucinationFilter.clean($0.text, speechMillis: speechMs) } ?? ""
+                let raw = (try? result.get()).map { HallucinationFilter.clean($0, speechMillis: speechMs) } ?? ""
                 if let sentences = self.split.decoded(raw) {
                     self.parts.append(self.cleanUpPart(sentences, first: self.parts.isEmpty, last: false))
                 }
@@ -354,7 +346,7 @@ final class Dictation {
                 guard gen == self.generation else { return }
                 if result.text.isEmpty { self.done(gen) { self.onMessage?("Didn't catch that") }; return }
                 PerfLog.shared.annotateLatest(polishMillis: polishOn ? result.polishMillis : -1, note: result.fallbackReason)
-                if UserDefaults.standard.bool(forKey: Key.history), !result.text.isEmpty {
+                if UserDefaults.standard.bool(forKey: Key.history) {
                     self.history.add(.init(date: Date(), text: result.text, raw: raw, engine: spec.kind.rawValue, polished: result.polished,
                                            app: target.appName, style: result.polished ? target.style.title : nil,
                                            audioMillis: audioMillis, handsFree: handsFree))

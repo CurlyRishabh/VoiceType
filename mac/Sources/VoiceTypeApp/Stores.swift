@@ -9,16 +9,13 @@ enum Key {
     static let englishEngine = "engine"         // fast_english | hindi_english
     static let script = "script"                // latin | devanagari
     static let translate = "translate_to_english" // type Hindi speech as English
-    static let silenceMs = "silence_ms"
     static let fillers = "rule_fillers", corrections = "rule_corrections", commands = "rule_commands"
     static let capitalize = "rule_capitalize", finalPunct = "rule_final_punct"
-    static let polish = "polish_enabled", polishStyle = "polish_style"
-    static let hotkey = "hotkey"                // index into HotKey.presets
+    static let polish = "polish_enabled"
     static let history = "history_enabled", keepRecordings = "keep_recordings"
     static let dictionary = "dictionary"
     static let snippets = "snippets"            // JSON [Snippet]; absent = the starter ones
     static let unlearned = "unlearned_fixes"     // learned fixes you undid or deleted: never learned again
-    static let showHUD = "show_hud"
     static let sounds = "sounds_enabled"         // start/stop cues
     static let trigger = "trigger"              // fn | right_option | option_space
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
@@ -50,9 +47,9 @@ enum AppSettings {
     static func registerDefaults() {
         d.register(defaults: [
             Key.language: "en", Key.translate: false, Key.englishEngine: EngineKind.hindiEnglish.rawValue, Key.script: "latin",
-            Key.silenceMs: 1500, Key.fillers: true, Key.corrections: true, Key.commands: true,
-            Key.capitalize: true, Key.finalPunct: true, Key.polish: true, Key.polishStyle: "casual",
-            Key.hotkey: 0, Key.history: true, Key.keepRecordings: false, Key.showHUD: true,
+            Key.fillers: true, Key.corrections: true, Key.commands: true,
+            Key.capitalize: true, Key.finalPunct: true, Key.polish: true,
+            Key.history: true, Key.keepRecordings: false,
             Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
             Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.meetingLanguage: "auto", Key.learnCorrections: true, Key.screenNames: true, Key.muteSpeakers: false, Key.muteCallMic: false, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
@@ -261,8 +258,6 @@ final class ModelStore {
     func size(_ slot: ModelSlot) -> Int64 {
         files(slot).reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
-
-    func clear(_ slot: ModelSlot) { try? FileManager.default.removeItem(at: dir(slot)) }
 
     /// Imports what the user picked in the Open panel: a single model file (normally the downloaded
     /// `ggml-large-v3-turbo-q5_0.bin`) or a models folder. Returns a human-readable report.

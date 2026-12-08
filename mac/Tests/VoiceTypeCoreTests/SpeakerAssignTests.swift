@@ -9,8 +9,6 @@ import Testing
         let tl = SpeakerAssign.Timeline([o(10, 12), o(11.5, 14), o(30, 31)], pad: 0, total: 60)
         #expect(tl.ranges == [10...14, 30...31])
         #expect(tl.length == 5)
-        #expect(tl.original(0) == 10)
-        #expect(tl.original(4.5) == 30.5)
         let turns = tl.original([SpeakerTurn(start: 3, end: 5, speaker: 7)]) // spans the join
         #expect(turns == [SpeakerTurn(start: 13, end: 14, speaker: 7), SpeakerTurn(start: 30, end: 31, speaker: 7)])
     }

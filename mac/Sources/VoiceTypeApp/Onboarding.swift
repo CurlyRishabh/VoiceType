@@ -319,7 +319,7 @@ struct OnboardingView: View {
     }
 
     private var tryIt: some View {
-        let key = TriggerKey.current == .fn ? "fn" : TriggerKey.current.title
+        let key = TriggerKey.current.short
         let picked = LanguageSelection.languages(for: language)
         let phrase = picked == ["hi"] ? "“Namaste, yeh meri pehli dictation hai.”" : "“Hello, this is my first dictation, full stop.”"
         return VStack(alignment: .leading, spacing: 14) {

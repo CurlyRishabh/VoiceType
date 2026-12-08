@@ -11,7 +11,7 @@ struct MeetingsView: View {
 
     var body: some View {
         if let id = model.openMeeting, let entry = store.entry(id) {
-            MeetingDetailView(app: app, model: model, store: store, meetings: meetings, entry: entry)
+            MeetingDetailView(model: model, store: store, meetings: meetings, entry: entry)
                 .id(entry.info.startedAt) // another meeting = fresh view state (a rename keeps it)
         } else {
             list
@@ -76,17 +76,10 @@ struct MeetingsView: View {
     @ViewBuilder private func menu(_ e: MeetingStore.Entry) -> some View {
         Button("Open") { open(e) }
         if e.info.status.hasTranscript {
-            Button("Copy transcript") { MeetingActions.copy(MeetingRender.plain(e.info, lines: store.lines(e))) }
-            Button("Copy for AI") { MeetingActions.copy(MeetingRender.forAI(e.info, lines: store.lines(e))) }
+            Button("Copy transcript") { Inserter.copy(MeetingRender.plain(e.info, lines: store.lines(e))) }
+            Button("Copy for AI") { Inserter.copy(MeetingRender.forAI(e.info, lines: store.lines(e))) }
         }
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([e.folder]) }
-    }
-}
-
-enum MeetingActions {
-    static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -196,7 +189,6 @@ struct StatusChip: View {
 
 /// One meeting: title (editable), facts, actions, find, and the transcript.
 private struct MeetingDetailView: View {
-    let app: AppDelegate
     @ObservedObject var model: MainModel
     @ObservedObject var store: MeetingStore
     @ObservedObject var meetings: MeetingController
@@ -223,9 +215,9 @@ private struct MeetingDetailView: View {
                 .onSubmit { rename() }
             Text(facts(info)).font(.system(size: 12)).foregroundColor(.secondary)
             HStack(spacing: 8) {
-                Button("Copy transcript") { MeetingActions.copy(MeetingRender.plain(currentInfo, lines: lines)) }
+                Button("Copy transcript") { Inserter.copy(MeetingRender.plain(currentInfo, lines: lines)) }
                     .disabled(!info.status.hasTranscript)
-                Button("Copy for AI") { MeetingActions.copy(MeetingRender.forAI(currentInfo, lines: lines)) }
+                Button("Copy for AI") { Inserter.copy(MeetingRender.forAI(currentInfo, lines: lines)) }
                     .disabled(!info.status.hasTranscript)
                     .help("The transcript with instructions for Claude or Codex: summary, decisions, action items, open questions, with timestamps")
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.folder.appendingPathComponent(MeetingFiles.transcriptMarkdown)]) }
@@ -340,7 +332,7 @@ private struct MeetingDetailView: View {
         case .recording where isCurrent, .transcribing where isCurrent:
             LiveTranscript(meetings: meetings)
         case .recording, .transcribing:
-            if isCurrent || entry.id == meetings.recoveringID {
+            if entry.id == meetings.recoveringID {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text("Transcribing…").font(.system(size: 13)).foregroundColor(.secondary)
@@ -502,7 +494,10 @@ private struct LiveTranscript: View {
                     .onAppear { proxy.scrollTo(-1, anchor: .bottom) }
                 }
             }
-            LiveNoteField(meetings: meetings)
+            NoteBox(placeholder: "Type a note, Return to add it at this moment", text: $meetings.noteDraft) {
+                meetings.addNote(meetings.noteDraft)
+                meetings.noteDraft = ""
+            }
         }
         // The green live line is made only while this is on screen (it costs GPU time).
         .onAppear { meetings.liveTranscriptShown(true) }
@@ -515,6 +510,23 @@ private extension TranscriptLine {
     var liveID: LiveID { LiveID(channel: channel, start: start, isNote: isNote) }
 }
 
+private struct NoteBox: View {
+    let placeholder: String
+    @Binding var text: String
+    let submit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.and.pencil").font(.system(size: 12)).foregroundColor(.orange).accessibilityHidden(true)
+            TextField(placeholder, text: $text).textFieldStyle(.plain).font(.system(size: 13))
+                .onSubmit(submit)
+        }
+        .padding(.horizontal, 10).frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Mist.card))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Mist.border))
+    }
+}
+
 /// One line for typing a note; Return saves it and clears the box.
 private struct NoteField: View {
     let placeholder: String
@@ -522,19 +534,12 @@ private struct NoteField: View {
     @StateObject private var draft = LiveUI()
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "square.and.pencil").font(.system(size: 12)).foregroundColor(.orange).accessibilityHidden(true)
-            TextField(placeholder, text: $draft.text).textFieldStyle(.plain).font(.system(size: 13))
-                .onSubmit {
-                    let t = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !t.isEmpty else { return }
-                    save(t)
-                    draft.text = ""
-                }
+        NoteBox(placeholder: placeholder, text: $draft.text) {
+            let t = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            save(t)
+            draft.text = ""
         }
-        .padding(.horizontal, 10).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Mist.card))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Mist.border))
     }
 }
 
@@ -542,24 +547,4 @@ private struct NoteField: View {
 private final class LiveUI: ObservableObject {
     @Published var follow = true
     @Published var text = ""
-}
-
-/// The live note box; its text lives in the controller, so a meeting that stops mid-sentence still
-/// gets the note (saved when the transcript is written).
-private struct LiveNoteField: View {
-    @ObservedObject var meetings: MeetingController
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "square.and.pencil").font(.system(size: 12)).foregroundColor(.orange).accessibilityHidden(true)
-            TextField("Type a note, Return to add it at this moment", text: $meetings.noteDraft).textFieldStyle(.plain).font(.system(size: 13))
-                .onSubmit {
-                    meetings.addNote(meetings.noteDraft)
-                    meetings.noteDraft = ""
-                }
-        }
-        .padding(.horizontal, 10).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Mist.card))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Mist.border))
-    }
 }

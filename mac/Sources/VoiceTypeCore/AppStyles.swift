@@ -175,6 +175,6 @@ public struct UsageStats: Equatable, Sendable {
     }
 
     public static func wordCount(_ text: String) -> Int {
-        text.split { $0.isWhitespace || $0.isNewline }.filter { $0.contains { $0.isLetter || $0.isNumber } }.count
+        MeetingTranscript.wordCount(text)
     }
 }

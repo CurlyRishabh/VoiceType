@@ -99,12 +99,10 @@ public final class WavWriter {
 /// Reads back what `WavWriter` wrote (including a file still being written). One open file for
 /// all reads: a meeting reads a chunk every few seconds.
 public final class WavReader {
-    public let url: URL
     private let fd: Int32
 
     /// nil when the file is missing or isn't one of ours.
     public init?(url: URL) {
-        self.url = url
         fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return nil }
         var header = [UInt8](repeating: 0, count: WAV.headerSize)
@@ -132,8 +130,6 @@ public final class WavReader {
     }
 
     public static func sampleCount(_ url: URL) -> Int { WavReader(url: url)?.sampleCount ?? 0 }
-
-    public static func read(_ url: URL, _ range: Range<Int>) -> [Float] { WavReader(url: url)?.read(range) ?? [] }
 
     /// Rewrites the header's sizes from the file size (a recording cut off by a crash).
     public static func repairHeader(_ url: URL) {

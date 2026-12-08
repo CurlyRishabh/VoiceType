@@ -62,9 +62,6 @@ extension SpeechRecognizing {
     func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
         try transcribeTimed(samples, prompt: prompt, language: language)
     }
-
-    /// In the language the model was loaded for.
-    func transcribe(_ samples: [Float], prompt: String?) -> String { transcribe(samples, prompt: prompt, language: spec.language) }
 }
 
 enum Recognizers {
@@ -137,7 +134,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 
     var languagePerCall: Bool { false }
 
-    func transcribe(_ samples: [Float], prompt: String?, language: String) -> String { transcribe(samples) }
+    func transcribe(_ samples: [Float], prompt: String?, language: String) -> String { (try? decode(samples)) ?? "" }
 
     /// sherpa-onnx gives no times: the chunk is one segment. A decode that fails throws (a meeting
     /// counts the chunk as missing); dictation's `transcribe` still types nothing, as before.
@@ -146,8 +143,6 @@ final class SherpaRecognizer: SpeechRecognizing {
         let seconds = Double(samples.count) / Double(sampleRate)
         return (text.isEmpty ? [] : [TimedText(text: text, start: 0, end: seconds)], spec.language)
     }
-
-    func transcribe(_ samples: [Float]) -> String { (try? decode(samples)) ?? "" }
 
     private func decode(_ samples: [Float]) throws -> String {
         guard !samples.isEmpty else { return "" }
@@ -166,7 +161,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 /// Silero VAD. Used only from the audio queue.
 final class SherpaVAD {
     static let window = 512
-    static let minSilence: Float = 0.5
+    private static let minSilence: Float = 0.5
     private let vad: OpaquePointer
     private var pending: [Float] = []
 

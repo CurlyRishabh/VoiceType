@@ -1,6 +1,5 @@
-import AppKit
 import ApplicationServices
-import VoiceTypeCore
+import Foundation
 
 /// The text on screen around a dictation, for `ScreenNames`: the front window's title and its
 /// visible text (labels, messages, headings). Read-only through Accessibility, with a time and size

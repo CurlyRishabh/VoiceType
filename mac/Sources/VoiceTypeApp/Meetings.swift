@@ -683,10 +683,9 @@ final class MeetingController: ObservableObject {
             var all = MeetingFiles.readNotes(folder)
             all.append(MeetingNote(at: info.durationSeconds, text: draft))
             try? MeetingFiles.writeNotes(all, to: folder)
-            if info.status.hasTranscript { try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(folder), info: info, to: folder) }
         }
         noteDraft = ""
-        // Notes added while wrapping up (after transcript.md may have been written): write it again.
+        // Notes added during recording or while wrapping up (after transcript.md may have been written): update it.
         if info.status.hasTranscript, !MeetingFiles.readNotes(folder).isEmpty {
             try? MeetingFiles.writeMarkdown(MeetingFiles.readSegments(folder), info: info, to: folder)
         }

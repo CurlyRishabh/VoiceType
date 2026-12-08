@@ -153,6 +153,12 @@ enum Inserter {
         return (subrole as? String) == (kAXSecureTextFieldSubrole as String)
     }
 
+    static func copy(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
     static func insert(_ text: String) -> Outcome {
         let pb = NSPasteboard.general
         let saved = snapshot(pb)

@@ -287,7 +287,7 @@ public enum WhisperPrompt {
     public static func sameSpeech(_ prompted: String, _ plain: String) -> Bool {
         let x = Array(normalize(prompted).filter { $0 != " " }), y = Array(normalize(plain).filter { $0 != " " })
         guard !x.isEmpty, !y.isEmpty else { return false }
-        return Double(CorrectionLearner.distance(x, y)) <= 0.4 * Double(max(x.count, y.count))
+        return Double(ASRMetrics.editDistance(x, y)) <= 0.4 * Double(max(x.count, y.count))
     }
 
     /// Whisper can "read back" its prompt when there is little real speech. Treat output made only of

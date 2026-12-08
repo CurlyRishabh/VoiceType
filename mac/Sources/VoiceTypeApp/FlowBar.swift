@@ -280,7 +280,7 @@ struct FlowBarView: View {
         shell {
             // No lock icon: the running timer and the stop button already say "hands-free".
             bars
-            Text(String(format: "%d:%02d", model.elapsed / 60, model.elapsed % 60))
+            Text(Self.clock(model.elapsed))
                 .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundColor(.white)
             Button(action: model.onCancel) {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)

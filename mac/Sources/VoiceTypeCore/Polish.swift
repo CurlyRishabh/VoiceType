@@ -114,15 +114,7 @@ public enum PolishGuard {
     static func similar(_ a: String, _ b: String) -> Bool {
         let a = Array(a.utf16), b = Array(b.utf16)
         if abs(a.count - b.count) > 2 { return false }
-        var prev = Array(0...b.count), cur = [Int](repeating: 0, count: b.count + 1)
-        for i in 1...max(a.count, 1) where !a.isEmpty {
-            cur[0] = i
-            for j in 1...max(b.count, 1) where !b.isEmpty {
-                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
-            }
-            swap(&prev, &cur)
-        }
-        return prev[b.count] <= max(1, min(a.count, b.count) / 3)
+        return ASRMetrics.editDistance(a, b) <= max(1, min(a.count, b.count) / 3)
     }
 }
 

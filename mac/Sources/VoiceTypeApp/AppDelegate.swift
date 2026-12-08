@@ -728,8 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func copyLast() {
         statusItem.menu?.cancelTracking()
         guard let lastText else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lastText, forType: .string)
+        Inserter.copy(lastText)
     }
 
     @objc private func languagePicked(_ sender: NSSegmentedControl) {
@@ -921,9 +920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         panel.allowsMultipleSelection = false
         panel.prompt = "Import"
         panel.message = "Choose \(KnownModels.recommended.fileName) (in Downloads), or a models folder"
-        if let home = getpwuid(getuid())?.pointee.pw_dir { // the real Downloads, not the sandbox container's
-            panel.directoryURL = URL(fileURLWithPath: String(cString: home)).appendingPathComponent("Downloads", isDirectory: true)
-        }
+        panel.directoryURL = ModelStore.realHome.appendingPathComponent("Downloads", isDirectory: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         completion("Checking and copying the model…")
         speech.release()

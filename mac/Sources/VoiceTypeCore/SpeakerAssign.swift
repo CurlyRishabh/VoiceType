@@ -39,17 +39,6 @@ public enum SpeakerAssign {
         /// Seconds of audio the diarizer gets.
         public var length: Double { ranges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
 
-        /// A time on the joined timeline → the original meeting time.
-        public func original(_ t: Double) -> Double {
-            var offset = 0.0
-            for r in ranges {
-                let len = r.upperBound - r.lowerBound
-                if t <= offset + len { return r.lowerBound + max(0, t - offset) }
-                offset += len
-            }
-            return ranges.last?.upperBound ?? t
-        }
-
         /// Turns on the joined timeline → original time (a turn that spans a join is split there).
         public func original(_ turns: [SpeakerTurn]) -> [SpeakerTurn] {
             var out: [SpeakerTurn] = []

@@ -95,17 +95,17 @@ final class KeyMonitor {
         trigger = key
         triggerDown = false
         if key == .optionSpace {
-            hotKey.register(HotKey.Preset(title: "⌥ Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)))
+            hotKey.register(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
         } else {
             hotKey.unregister()
         }
         if Self.handsFreeShortcutOn {
-            handsFreeHotKey.register(HotKey.Preset(title: "⇧⌥ Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey)))
+            handsFreeHotKey.register(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey))
         } else {
             handsFreeHotKey.unregister()
         }
         if Self.meetingShortcutOn {
-            meetingHotKey.register(HotKey.Preset(title: Self.meetingShortcutTitle, keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(controlKey | optionKey)))
+            meetingHotKey.register(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(controlKey | optionKey))
         } else {
             meetingHotKey.unregister()
         }
@@ -180,8 +180,6 @@ final class KeyMonitor {
 /// Carbon global hot key (works in the sandbox, no permission). Reports press and release.
 /// Several can be registered: each reacts only to its own `id`.
 final class HotKey {
-    struct Preset { let title: String; let keyCode: UInt32; let modifiers: UInt32 }
-
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
     private let id: UInt32
@@ -205,10 +203,10 @@ final class HotKey {
         }, 2, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
-    func register(_ preset: Preset) {
+    func register(keyCode: UInt32, modifiers: UInt32) {
         unregister()
         let id = EventHotKeyID(signature: OSType(0x5654_5950), id: self.id) // "VTYP"
-        RegisterEventHotKey(preset.keyCode, preset.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
     }
 
     func unregister() {

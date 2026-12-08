@@ -5,15 +5,6 @@ import VoiceTypeCore
 /// Owns the loaded speech model. Load, decode and release all run on ONE serial queue, so an idle
 /// or memory-pressure release can never free a model in the middle of a decode.
 final class SpeechHost {
-    struct Transcript {
-        let text: String
-        let audioMillis: Int
-        let decodeMillis: Int
-        let loadMillis: Int
-        let spec: EngineSpec
-        var rtf: Double { audioMillis == 0 ? 0 : Double(decodeMillis) / Double(audioMillis) }
-    }
-
     private let queue = DispatchQueue(label: "speech-engine", qos: .userInitiated)
     private let modelsRoot: URL
     private let idleRelease: TimeInterval = 5 * 60
@@ -21,13 +12,11 @@ final class SpeechHost {
     private var idleItem: DispatchWorkItem?
     private var memoryPressure: DispatchSourceMemoryPressure?
 
-    private(set) var lastLoadMillis = 0
     private(set) var loadedSpec: EngineSpec?
     /// For the Debug tab: the loaded engine, and the language of the last decode (whisper.cpp takes
     /// the language per call, so the load-time language says little).
     private(set) var loadedName: String?
     private(set) var lastLanguage: String?
-    var isRecording: () -> Bool = { false }
     /// A dictation is recording or being transcribed (any thread): meeting drafts wait for it.
     let dictating = Atomic<Bool>(false)
     /// A meeting is recording: keep the model (no idle release, no release on a memory *warning*).
@@ -46,7 +35,7 @@ final class SpeechHost {
         source.setEventHandler { [weak self] in
             guard let self else { return }
             // Critical pressure still wins; a meeting's next chunk then simply loads the model again.
-            if source.data.contains(.critical) || !(self.isRecording() || self.held) {
+            if source.data.contains(.critical) || !(self.dictating.load(ordering: .relaxed) || self.held) {
                 NSLog("VoiceType: memory pressure, releasing speech model")
                 self.releaseNow()
             }
@@ -65,11 +54,11 @@ final class SpeechHost {
     /// `audioMillis` is the real recording length (chunks may be silence-padded for Whisper).
     /// `prompt`: vocabulary hint for whisper.cpp (ignored by the sherpa-onnx engines).
     func transcribe(_ spec: EngineSpec, chunks: [[Float]], audioMillis: Int, prompt: String? = nil,
-                    completion: @escaping (Result<Transcript, Error>) -> Void) {
+                    completion: @escaping (Result<String, Error>) -> Void) {
         queue.async {
             guard !self.closing else { return }
             if chunks.isEmpty { // barrier: runs after every job queued before it
-                completion(.success(Transcript(text: "", audioMillis: 0, decodeMillis: 0, loadMillis: 0, spec: spec)))
+                completion(.success(""))
                 return
             }
             do {
@@ -83,12 +72,12 @@ final class SpeechHost {
                     .trimmingCharacters(in: .whitespaces)
                 let decode = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
                 let audio = audioMillis
-                let t = Transcript(text: text, audioMillis: audio, decodeMillis: decode, loadMillis: load, spec: spec)
-                NSLog("VoiceType: decoded %dms audio in %dms (RTF %.3f), load %dms, %@", audio, decode, t.rtf, load, engine.name)
+                let rtf = audio == 0 ? 0 : Double(decode) / Double(audio)
+                NSLog("VoiceType: decoded %dms audio in %dms (RTF %.3f), load %dms, %@", audio, decode, rtf, load, engine.name)
                 PerfLog.shared.add(.init(date: Date(), engine: engine.name + (spec.language.isEmpty ? "/auto" : "/" + spec.language),
-                                         audioMillis: audio, decodeMillis: decode, loadMillis: load))
+                                         audioMillis: audio, decodeMillis: decode))
                 self.scheduleIdleRelease()
-                completion(.success(t))
+                completion(.success(text))
             } catch {
                 completion(.failure(error))
             }
@@ -177,10 +166,10 @@ final class SpeechHost {
         engine = loaded
         loadedSpec = spec
         loadedName = loaded.name
-        lastLoadMillis = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
-        NSLog("VoiceType: loaded %@ in %dms", loaded.name, lastLoadMillis)
+        let loadMillis = Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)
+        NSLog("VoiceType: loaded %@ in %dms", loaded.name, loadMillis)
         scheduleIdleRelease()
-        return lastLoadMillis
+        return loadMillis
     }
 
     private func scheduleIdleRelease() {
@@ -213,7 +202,6 @@ final class PerfLog {
         let engine: String
         let audioMillis: Int
         let decodeMillis: Int
-        let loadMillis: Int
         var polishMillis = -1
         var polishNote: String?
         var rtf: Double { audioMillis == 0 ? 0 : Double(decodeMillis) / Double(audioMillis) }

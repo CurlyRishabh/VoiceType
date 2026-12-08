@@ -1,7 +1,5 @@
 import AppKit
-import AVFoundation
 import Foundation
-import VoiceTypeCore
 
 // Headless modes of the dev binary, for testing the speech stack on real audio:
 //   VoiceType --selftest <modelsDir> <audio> [en|hi|auto] [whisper|moonshine] [--translate] [--devanagari]
