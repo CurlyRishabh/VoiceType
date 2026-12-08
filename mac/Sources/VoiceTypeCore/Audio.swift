@@ -382,7 +382,14 @@ public struct DictationParts: Sendable {
     public mutating func decoded(_ text: String) -> String? {
         guard !text.isEmpty else { return nil }
         held = [held, text].filter { !$0.isEmpty }.joined(separator: " ")
-        guard let cut = Self.lastSentenceEnd(held) else { return nil }
+        guard var cut = Self.lastSentenceEnd(held) else { return nil }
+        // A last sentence that is only "new paragraph" goes with the next part, where `leadingBreak`
+        // keeps it (at the end of this part the clean-up would drop it).
+        while Self.lineBreak(held[Self.sentenceStart(held, before: cut)..<cut]) != nil {
+            let start = Self.sentenceStart(held, before: cut)
+            if start == held.startIndex { return nil }
+            cut = start
+        }
         let done = String(held[..<cut]).trimmingCharacters(in: .whitespaces)
         held = String(held[cut...]).trimmingCharacters(in: .whitespaces)
         return done.isEmpty ? nil : done
@@ -402,7 +409,11 @@ public struct DictationParts: Sendable {
     /// A part that starts with "new paragraph" or "new line": the break the clean-up would drop at the
     /// start of a text, to put back between this part and the one before.
     public static func leadingBreak(_ text: String) -> String? {
-        let t = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        var t = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        // Fillers before it: "Um, new paragraph".
+        while let filler = ["um", "uh", "umm", "hmm", "so", "okay", "ok"].first(where: { t.hasPrefix($0 + ",") || t.hasPrefix($0 + " ") }) {
+            t = String(t.dropFirst(filler.count)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        }
         // The whole command only (a word end after it), as RuleCleaner reads it: "new lines were added" is prose.
         func starts(_ command: String) -> Bool {
             guard t.hasPrefix(command) else { return false }
@@ -412,6 +423,21 @@ public struct DictationParts: Sendable {
         if ["new paragraph", "next paragraph", "naya paragraph", "nayaa paragraph", "नया पैराग्राफ"].contains(where: starts) { return "\n\n" }
         if ["new line", "newline", "next line", "nayi line", "nai line", "nyi line", "नई लाइन"].contains(where: starts) { return "\n" }
         return nil
+    }
+
+    /// Where the sentence ending at `end` starts: just after the sentence end before it, or the start.
+    static func sentenceStart(_ s: String, before end: String.Index) -> String.Index {
+        let head = String(s[..<end].dropLast())
+        guard let i = lastSentenceEnd(head) else { return s.startIndex }
+        return s.index(s.startIndex, offsetBy: head.distance(from: head.startIndex, to: i))
+    }
+
+    /// The break a sentence that is only a layout command asks for ("New paragraph."), else nil.
+    static func lineBreak(_ sentence: Substring) -> String? {
+        let t = sentence.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+        guard let b = leadingBreak(t) else { return nil }
+        let words = t.split(whereSeparator: \.isWhitespace).filter { !["um", "uh", "so", "okay", "ok"].contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
+        return words.count <= 2 ? b : nil
     }
 
     /// Just after the last sentence end (with any closing quote) that a space or the end follows.

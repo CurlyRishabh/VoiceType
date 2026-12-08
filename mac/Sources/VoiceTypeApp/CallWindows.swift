@@ -12,7 +12,8 @@ enum CallWindows {
 
     /// Windows on any Space, through the system's private remote-token call, by element id, as window
     /// switchers (AltTab) do: about 30 ms for an app. Looked up at run time, so a macOS without it
-    /// only loses this. Stops after `budget` seconds (an app that doesn't answer).
+    /// only loses this. Stops after `budget` seconds (an app that doesn't answer). Known limit: only
+    /// element ids below 1000, so a window opened after weeks of an app running can be missed.
     static func otherSpaces(pid: pid_t, budget: TimeInterval = 0.3) -> [AXUIElement] {
         guard let create = createWithToken else { return [] }
         let deadline = ProcessInfo.processInfo.systemUptime + budget
@@ -28,7 +29,9 @@ enum CallWindows {
             guard let e = create(token as CFData)?.takeRetainedValue() else { continue }
             AXUIElementSetMessagingTimeout(e, Float(min(0.05, left)))
             var role: AnyObject?
-            if AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .success, role as? String == kAXWindowRole as String {
+            var owner: pid_t = 0
+            if AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .success, role as? String == kAXWindowRole as String,
+               AXUIElementGetPid(e, &owner) == .success, owner == pid {
                 out.append(e)
             }
         }

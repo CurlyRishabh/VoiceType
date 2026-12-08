@@ -96,6 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self?.dictation.state == .idle ? .idle : .typing
             }
         }
+        dictation.onNotice = { [weak self] m in
+            self?.flowBar.notice(m, seconds: 4) {
+                guard let d = self?.dictation else { return .idle }
+                if d.isRecording { return d.handsFree ? .handsFree : .listening }
+                return d.state == .idle ? .idle : .typing
+            }
+        }
         dictation.onResult = { [weak self] r, target in self?.deliver(r.text, appName: target.appName) }
         history.onSaveFailed = { [weak self] _ in
             self?.meetingNotice(.init(text: "Couldn’t save History. Is the disk full?", seconds: 8))

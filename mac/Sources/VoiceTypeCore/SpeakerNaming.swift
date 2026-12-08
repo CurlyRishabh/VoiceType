@@ -317,7 +317,8 @@ public enum ScreenSpeakers {
     /// others talked (stuck names and yours left out). nil when the screen can't tell: fewer than
     /// `minSilentPolls` polls during their speech, or someone shown in under half of them (an app
     /// whose marks VoiceType can't read, a window it can't see). The voice models split one person
-    /// on a call line into several (a Slack huddle with one other person: 6 voices); this caps them.
+    /// on a call line into several (a Slack huddle with one other person: 6 voices): with one person
+    /// shown, the voice models are skipped.
     public static func othersSeen(segments: [TranscriptSegment], sightings: [ScreenSighting]) -> Int? {
         let others = segments.filter { $0.channel == .others }
         let excluded = stuckNames(sightings: sightings, others: others).union(myNames(sightings: sightings, segments: segments))
@@ -367,6 +368,14 @@ public enum ScreenSpeakers {
         for p in pairs.sorted(by: { ($0.votes, -$0.voice) > ($1.votes, -$1.voice) }) where out[p.voice] == nil && (shared || !taken.contains(p.name.lowercased())) {
             out[p.voice] = p.name
             taken.insert(p.name.lowercased())
+        }
+        // Short pieces of a voice the models split off (fewer than `minVotes` sightings), all for a name
+        // another voice already has: the same person, joined with it.
+        if shared {
+            let named = Set(out.values.map { $0.lowercased() })
+            for (v, byName) in votes where out[v] == nil && byName.count == 1 {
+                if let (name, _) = byName.first, named.contains(name.lowercased()) { out[v] = name }
+            }
         }
         return out
     }

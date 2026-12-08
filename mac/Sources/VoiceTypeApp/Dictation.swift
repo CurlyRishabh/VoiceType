@@ -28,6 +28,8 @@ final class Dictation {
     var onEndedByItself: (() -> Void)?
     /// A new dictation was asked for while the last one is still being transcribed or typed.
     var onBusy: (() -> Void)?
+    /// A short notice that isn't an error to fix: the call mic was not muted, or may still be.
+    var onNotice: ((String) -> Void)?
 
     private(set) var state: State = .idle {
         didSet {
@@ -66,6 +68,7 @@ final class Dictation {
         self.polisher = polisher
         self.pipeline = CleanupPipeline(polisher: polisher, timeout: .seconds(3))
         self.history = history
+        mute.onProblem = { [weak self] in self?.onNotice?($0) }
     }
 
     var isRecording: Bool { recorder != nil }

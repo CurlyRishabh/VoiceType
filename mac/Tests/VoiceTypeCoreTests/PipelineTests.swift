@@ -376,6 +376,13 @@ struct DictationPartsTests {
         #expect(DictationParts.leadingBreak("New paragraphs start here") == nil)
         #expect(DictationParts.leadingBreak("New line") == "\n")
         #expect(DictationParts.leadingBreak("newline, then") == "\n")
+        #expect(DictationParts.leadingBreak("Um, new paragraph. Second one.") == "\n\n")
+        // "New paragraph." at the end of a part waits for the next part.
+        var p = DictationParts()
+        #expect(p.decoded("First sentence. New paragraph.") == "First sentence.")
+        #expect(p.finish("Second sentence.") == "New paragraph. Second sentence.")
+        var only = DictationParts()
+        #expect(only.decoded("New paragraph.") == nil)
         let first = CleanupResult(raw: "a", stage1: "First.", text: "First.", polished: false)
         let second = CleanupResult(raw: "b", stage1: "Second.", text: "Second.", polished: false).after("\n\n")
         #expect(CleanupResult.joined([first, second], separator: " ").text == "First.\n\nSecond.")

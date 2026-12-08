@@ -35,8 +35,11 @@ echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$(swift build -c release --arch arm64 --show-bin-path)/VoiceType" "$APP/Contents/MacOS/VoiceType"
-# Without local symbols (crash reports still name every function): 5.9 MB -> 2.5 MB.
+# Without local symbols: 5.9 MB -> 2.5 MB. Crash reports then show addresses for the app's own code:
+# its symbols are kept next to the DMG (VoiceType.dSYM.zip, not shipped) to read them.
 strip -x "$APP/Contents/MacOS/VoiceType"
+rm -f "$OUT/VoiceType.dSYM.zip"
+ditto -c -k --keepParent "$(swift build -c release --arch arm64 --show-bin-path)/VoiceType.dSYM" "$OUT/VoiceType.dSYM.zip"
 cp vendor/sherpa-onnx/lib/libsherpa-onnx-c-api.dylib vendor/sherpa-onnx/lib/libonnxruntime.dylib "$APP/Contents/Frameworks/"
 # Without their local symbols (not needed to run or to link): 32 MB -> 21 MB.
 strip -x "$APP/Contents/Frameworks/"*.dylib

@@ -29,6 +29,13 @@ final class DictationMute {
     /// The mic button found last time, per app: the next dictation in the same call skips the search.
     private var known: [pid_t: AXUIElement] = [:] // callQueue only
 
+    /// A one-line notice for the user (main thread): the call mic was not muted, or may still be.
+    var onProblem: ((String) -> Void)?
+    private func problem(_ text: String) {
+        Self.note(text)
+        DispatchQueue.main.async { self.onProblem?(text) }
+    }
+
     /// Called once the recording is kept (a hold or hands-free, not a quick tap). The speakers wait
     /// `speakersAfter` seconds, so the start sound is heard.
     func begin(speakers muteSpeakers: Bool, callMic: Bool, speakersAfter delay: TimeInterval) {
@@ -86,10 +93,20 @@ final class DictationMute {
         speakers = []
     }
 
-    /// Output devices muted by VoiceType and not yet unmuted, by UID (persisted).
+    /// Output devices muted by VoiceType and not yet unmuted, by UID (persisted with the time). After a
+    /// day an entry is dropped: a headset you mute yourself weeks later is not unmuted at launch.
     private static var leftovers: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: leftoverKey) ?? []) }
-        set { newValue.isEmpty ? UserDefaults.standard.removeObject(forKey: leftoverKey) : UserDefaults.standard.set(newValue.sorted(), forKey: leftoverKey) }
+        get {
+            let all = UserDefaults.standard.dictionary(forKey: leftoverKey) as? [String: Double] ?? [:]
+            let now = Date().timeIntervalSince1970
+            return Set(all.filter { now - $0.value < 24 * 3600 }.keys)
+        }
+        set {
+            let old = UserDefaults.standard.dictionary(forKey: leftoverKey) as? [String: Double] ?? [:]
+            let now = Date().timeIntervalSince1970
+            let kept = Dictionary(uniqueKeysWithValues: newValue.map { uid in (uid, old[uid].flatMap { now - $0 < 24 * 3600 ? $0 : nil } ?? now) })
+            kept.isEmpty ? UserDefaults.standard.removeObject(forKey: leftoverKey) : UserDefaults.standard.set(kept, forKey: leftoverKey)
+        }
     }
 
     /// At launch: unmutes devices a dictation muted when VoiceType didn't get to put them back. A
@@ -166,7 +183,7 @@ final class DictationMute {
 
     private func muteCall(_ gen: Int) {
         guard AXIsProcessTrusted() else {
-            Self.note("call mic not muted: Accessibility is off for VoiceType")
+            problem("Call mic not muted: allow Accessibility for VoiceType")
             return
         }
         // The native call apps that have the mic open now (a muted Slack huddle closes the mic: nothing to do).
@@ -198,14 +215,15 @@ final class DictationMute {
                     alreadyMuted.append(name)
                     continue
                 }
-                // A busy Electron app may answer the press late: a longer wait than for reading, and
-                // when it still reports a failure, the button itself says whether the press landed.
+                // A busy Electron app may answer the press late: a longer wait than for reading. The
+                // button must then show you muted: one whose label never changes can't be read, so
+                // the press is undone (it may have unmuted you) and the app is left alone.
                 AXUIElementSetMessagingTimeout(button.element, 1.0)
                 let pressed = AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success
-                    || Self.wait(for: .muted, on: button.element, upTo: 0.5)
-                guard pressed else {
+                guard Self.wait(for: .muted, on: button.element, upTo: 0.6) else {
+                    if pressed { AXUIElementPerformAction(button.element, kAXPressAction as CFString) }
                     known[pid] = nil // look for the button afresh next time
-                    Self.note("\(name) mic button didn't press")
+                    problem("Call mic not muted: \(name)'s mute button didn't respond")
                     return
                 }
                 call = (button.element, Self.window(of: button.element), name, CallApps.app(bundleID: app.bundleIdentifier ?? ""),
@@ -219,7 +237,8 @@ final class DictationMute {
         if !alreadyMuted.isEmpty {
             Self.note("already muted in \(alreadyMuted.joined(separator: ", "))")
         } else {
-            Self.note("no mic button found in \(inCall.sorted().joined(separator: ", ")) (last read: \(Self.lastRead))")
+            Self.note("no single mic button in \(inCall.sorted().joined(separator: ", ")) (last read: \(Self.lastRead))")
+            problem("Call mic not muted: no mute button found in \(inCall.sorted().joined(separator: ", "))")
         }
     }
 
@@ -246,17 +265,21 @@ final class DictationMute {
                 let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
                 let confirmed = Self.wait(for: .live, on: button, upTo: 0.6)
                 guard pressed || confirmed else {
-                    Self.note("couldn't unmute the mic in \(call.app)")
+                    problem("You may still be muted in \(call.app)")
                     return
                 }
                 if let app = call.callApp { lastUnmuted = (app, ProcessInfo.processInfo.systemUptime) }
                 Self.note("unmuted the mic in \(call.app)\(confirmed ? "" : " (not shown yet)")")
                 return
             }
-            guard ProcessInfo.processInfo.systemUptime < until else { break }
+            guard ProcessInfo.processInfo.systemUptime < until else {
+                // Shows the mic on: you unmuted yourself. Gone (window closed: the call ended, or a
+                // button that can't be found again): say so, you may still be muted.
+                if state == .live { Self.note("\(call.app) not unmuted (you unmuted yourself)") } else { problem("You may still be muted in \(call.app)") }
+                return
+            }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        Self.note("\(call.app) not unmuted (you unmuted yourself, or the call ended)")
     }
 
     /// Polls the button until it shows `state` (true) or the time is up (false).
@@ -291,7 +314,9 @@ final class DictationMute {
         let labels = (1...2).compactMap { v[$0] as? String }.filter { !$0.isEmpty }
         // A toggle labelled "Mute" that is switched on (aria-pressed) shows you muted.
         let toggled = role == kAXCheckBoxRole as String ? (v[4] as? NSNumber).map { $0.intValue != 0 } : nil
-        return CallMicButton.state(labels, help: (v[3] as? String).flatMap { $0.isEmpty ? nil : $0 }, toggledOn: toggled)
+        // The tooltip only for a button with no name of its own ("Priya Shah" with tooltip "Mute" is a row).
+        let help = labels.isEmpty ? (v[3] as? String).flatMap { $0.isEmpty ? nil : $0 } : nil
+        return CallMicButton.state(labels, help: help, toggledOn: toggled)
     }
 
     private static func state(_ button: AXUIElement) -> CallMicButton.State? {
@@ -317,20 +342,31 @@ final class DictationMute {
         return Self.search(elsewhere, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
     }
 
-    /// Breadth-first over the windows, call-titled ones first.
+    /// Call-titled windows first, each read breadth-first in full (within the time): the window's
+    /// one mic button. Two in one window (a video's "Mute", a participant row) and none is pressed.
     private static func search(_ windows: [AXUIElement], deadline: TimeInterval) -> (element: AXUIElement, state: CallMicButton.State)? {
-        guard !windows.isEmpty else { return nil }
-        var queue = CallWindows.callFirst(windows), next = 0
-        defer { lastRead = "\(windows.count) windows, \(next) elements" }
-        while next < queue.count, next < maxElements, ProcessInfo.processInfo.systemUptime < deadline {
-            let e = queue[next]
-            next += 1
-            AXUIElementSetMessagingTimeout(e, 0.1)
-            var values: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(e, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let v = values as? [AnyObject], v.count == 7 else { continue }
-            if let state = state(v) { return (e, state) }
-            if let kids = v[6] as? [AXUIElement] { queue.append(contentsOf: kids) }
+        var read = 0
+        defer { lastRead = "\(windows.count) windows, \(read) elements" }
+        for window in CallWindows.callFirst(windows) {
+            var queue = [window], next = 0
+            var found: [(element: AXUIElement, state: CallMicButton.State)] = []
+            while next < queue.count, read < maxElements, found.count < 2, ProcessInfo.processInfo.systemUptime < deadline {
+                let e = queue[next]
+                next += 1
+                read += 1
+                AXUIElementSetMessagingTimeout(e, 0.1)
+                var values: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(e, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
+                      let v = values as? [AnyObject], v.count == 7 else { continue }
+                if let state = state(v) { found.append((e, state)); continue }
+                if let kids = v[6] as? [AXUIElement] { queue.append(contentsOf: kids) }
+            }
+            if found.count > 1 {
+                note("two mute buttons in one window: none pressed")
+                return nil
+            }
+            if let one = found.first { return one }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         }
         return nil
     }

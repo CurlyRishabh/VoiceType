@@ -321,14 +321,15 @@ enum MeetingSpeakers {
         let sr = Double(sampleRate)
         let timeline = SpeakerAssign.Timeline(segments, total: Double(reader.sampleCount) / sr)
         guard timeline.length >= 4 else { return nil }
-        guard timeline.length <= maxSeconds else {
-            NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
-            return nil
-        }
-        // The call app's count of people speaking (Teams / Slack): one person skips the voice models.
+        // The call app's count of people speaking (Teams / Slack): one person skips the voice models,
+        // so also a call too long for them.
         let sightings = MeetingVoiceFiles.readSightings(folder)
         let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
         let seen = screenNames ? ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) : nil
+        guard seen == 1 || timeline.length <= maxSeconds else {
+            NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
+            return nil
+        }
         let t0 = Date()
         var labelled: [TranscriptSegment], count: Int
         if seen == 1 {

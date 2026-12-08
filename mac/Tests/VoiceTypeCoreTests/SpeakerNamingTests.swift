@@ -186,6 +186,12 @@ import Testing
         let joined: [Int?] = m.segments.map { $0.voice }
         #expect(joined == [1, 2, 1, 2])
         #expect(m.names == [1: "Priya", 2: "Rahul"])
+        // Short split pieces (2 sightings, all one name already given): joined too.
+        let pieces = segs + [o(41, 43, 5), o(44, 46, 6)]
+        let short = s + [ScreenSighting(at: 41.5, names: ["Priya"]), ScreenSighting(at: 42.5, names: ["Priya"]),
+                         ScreenSighting(at: 44.5, names: ["Rahul"]), ScreenSighting(at: 45.5, names: ["Rahul"])]
+        let all = ScreenSpeakers.merged(pieces, names: ScreenSpeakers.names(segments: pieces, sightings: short, shared: true))
+        #expect(all.speakers == 2)
         // Unnamed voices keep their own number.
         let partly = ScreenSpeakers.merged(segs + [o(40, 50, 5)], names: [1: "Priya", 3: "Priya"])
         let voices: [Int?] = partly.segments.map { $0.voice }
