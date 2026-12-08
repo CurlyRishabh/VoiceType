@@ -121,8 +121,9 @@ public final class WavReader {
 
     /// Samples in `range` (clipped to the file) as Float32.
     public func read(_ range: Range<Int>) -> [Float] {
-        let r = max(0, range.lowerBound)..<min(sampleCount, range.upperBound)
-        guard !r.isEmpty else { return [] }
+        let lo = max(0, range.lowerBound), hi = min(sampleCount, range.upperBound)
+        guard hi > lo else { return [] } // also a range past the end (a Range with lo > hi would trap)
+        let r = lo..<hi
         var pcm = [Int16](repeating: 0, count: r.count)
         let bytes = pcm.withUnsafeMutableBytes { pread(fd, $0.baseAddress, r.count * WAV.bytesPerSample, off_t(WAV.headerSize + r.lowerBound * WAV.bytesPerSample)) }
         guard bytes > 0 else { return [] }
@@ -230,8 +231,9 @@ public struct LiveChunker: Sendable {
     private mutating func close(total: Int?) -> [ChunkPlan] {
         guard let c = current else { return [] }
         current = nil
-        let r = c.lowerBound..<min(total ?? c.upperBound, c.upperBound)
-        guard !r.isEmpty else { return [] }
+        let hi = min(total ?? c.upperBound, c.upperBound)
+        guard hi > c.lowerBound else { return [] }
+        let r = c.lowerBound..<hi
         let speech = self.speech
         return AudioChunker.split(r, maxChunk).map { piece in
             ChunkPlan(range: piece, speech: speech.compactMap { s in s.clamped(to: piece).isEmpty ? nil : s.clamped(to: piece) })

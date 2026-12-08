@@ -463,6 +463,7 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(reader.sampleCount == 21_001)
         #expect(abs((reader.read(21_000..<21_001).first ?? 0) - 0.25) < 1e-4)
         #expect(reader.read(20_500..<30_000).count == 501)
+        #expect(reader.read(40_000..<50_000).isEmpty) // past the end: empty, no trap
         w.close()
         let header = try Data(contentsOf: url).prefix(44)
         #expect(header == WAV.header(dataBytes: 42_002))

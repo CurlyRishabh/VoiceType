@@ -73,8 +73,8 @@ final class Recorder {
     /// Copy of already-captured audio, e.g. to transcribe the first minutes of a hands-free session.
     func snapshot(_ range: Range<Int>) -> [Float] {
         queue.sync {
-            let r = max(0, range.lowerBound)..<min(samples.count, range.upperBound)
-            return r.isEmpty ? [] : Array(samples[r])
+            let lo = max(0, range.lowerBound), hi = min(samples.count, range.upperBound)
+            return hi > lo ? Array(samples[lo..<hi]) : []
         }
     }
 

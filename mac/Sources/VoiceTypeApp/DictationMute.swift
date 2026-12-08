@@ -104,13 +104,7 @@ final class DictationMute {
     }
 
     private static func allDevices() -> [AudioObjectID] {
-        var addr = AudioDevices.address(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids
+        AudioDevices.list(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices, AudioObjectID(0))
     }
 
     private static func device(uid: String) -> AudioObjectID? {

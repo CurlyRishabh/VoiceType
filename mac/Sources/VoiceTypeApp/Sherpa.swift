@@ -126,7 +126,8 @@ final class SherpaRecognizer: SpeechRecognizing {
             config.model_config.whisper.task = s("transcribe")       // translation = decoding as "en"; see AppSettings.engineSpec
             config.model_config.whisper.tail_paddings = -1 // sherpa default; see WhisperBudget for the real fix
         }
-        guard let r = SherpaOnnxCreateOfflineRecognizer(&config) else {
+        // `s` owns the C strings in `config`: keep it alive through the call (-O may free it after its last use).
+        guard let r = withExtendedLifetime(s, { SherpaOnnxCreateOfflineRecognizer(&config) }) else {
             throw EngineError("Could not load the speech model (files damaged or incomplete?).")
         }
         recognizer = r
@@ -177,7 +178,7 @@ final class SherpaVAD {
         c.sample_rate = Int32(sampleRate)
         c.num_threads = 1
         c.provider = s("cpu")
-        guard let v = SherpaOnnxCreateVoiceActivityDetector(&c, 60) else { return nil }
+        guard let v = withExtendedLifetime(s, { SherpaOnnxCreateVoiceActivityDetector(&c, 60) }) else { return nil }
         vad = v
     }
 
