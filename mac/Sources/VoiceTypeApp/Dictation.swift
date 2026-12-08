@@ -324,7 +324,8 @@ final class Dictation {
         let settings = AppSettings.cleanup(startsSentence: first ? target.startsSentence : true, endsSentence: last ? target.endsSentence : true,
                                            polishAvailable: polisher.isReady, style: target.style.polishStyle)
         let pipeline = self.pipeline
-        let lineBreak = first ? nil : DictationParts.leadingBreak(raw)
+        // Spoken commands off: "new paragraph" stays as words, so no break either.
+        let lineBreak = first || !settings.options.applySpokenCommands ? nil : DictationParts.leadingBreak(raw)
         return Task { await pipeline.process(raw, settings).after(lineBreak) }
     }
 

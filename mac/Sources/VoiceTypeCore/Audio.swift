@@ -403,8 +403,14 @@ public struct DictationParts: Sendable {
     /// start of a text, to put back between this part and the one before.
     public static func leadingBreak(_ text: String) -> String? {
         let t = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
-        if ["new paragraph", "next paragraph", "naya paragraph", "nayaa paragraph", "नया पैराग्राफ"].contains(where: t.hasPrefix) { return "\n\n" }
-        if ["new line", "newline", "next line", "nayi line", "nai line", "nyi line", "नई लाइन"].contains(where: t.hasPrefix) { return "\n" }
+        // The whole command only (a word end after it), as RuleCleaner reads it: "new lines were added" is prose.
+        func starts(_ command: String) -> Bool {
+            guard t.hasPrefix(command) else { return false }
+            let next = t.dropFirst(command.count).first
+            return next.map { !$0.isLetter && !$0.isNumber } ?? true
+        }
+        if ["new paragraph", "next paragraph", "naya paragraph", "nayaa paragraph", "नया पैराग्राफ"].contains(where: starts) { return "\n\n" }
+        if ["new line", "newline", "next line", "nayi line", "nai line", "nyi line", "नई लाइन"].contains(where: starts) { return "\n" }
         return nil
     }
 

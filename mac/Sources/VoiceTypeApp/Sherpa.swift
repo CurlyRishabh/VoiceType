@@ -326,25 +326,38 @@ enum MeetingSpeakers {
             NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
             return nil
         }
-        var samples: [Float] = []
-        samples.reserveCapacity(Int(timeline.length * sr) + sampleRate)
-        for r in timeline.ranges { samples += reader.read(Int(r.lowerBound * sr)..<Int(r.upperBound * sr)) }
-        let t0 = Date()
-        guard let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else {
-            NSLog("VoiceType meeting: speaker models failed to load")
-            return nil
-        }
-        var (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
-        // More voices than the call app showed people speaking: one person split by the voice
-        // models (call audio, a voice that changes as they talk). The screen's count wins.
+        // The call app's count of people speaking (Teams / Slack): it caps the voices found below.
         let sightings = MeetingVoiceFiles.readSightings(folder)
         let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
-        if screenNames, let seen = ScreenSpeakers.othersSeen(segments: segments, sightings: sightings), count > seen {
-            NSLog("VoiceType meeting: %d voices, but the call app showed %d people: using %d", count, seen, seen)
-            if seen == 1 {
-                count = 1
-            } else if let fixed = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding, clusters: seen) {
-                (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(fixed.process(samples)))
+        let seen = screenNames ? ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) : nil
+        let t0 = Date()
+        var labelled: [TranscriptSegment], count: Int
+        if seen == 1 {
+            // One person on screen the whole call: the voice models can only split them (the huddle:
+            // 6 voices for 1 person). Skip them: same result, without their time and memory.
+            labelled = segments.map { var s = $0; s.voice = nil; return s }
+            count = 1
+        } else {
+            var samples: [Float] = []
+            samples.reserveCapacity(Int(timeline.length * sr) + sampleRate)
+            for r in timeline.ranges { samples += reader.read(Int(r.lowerBound * sr)..<Int(r.upperBound * sr)) }
+            // In its own scope: freed before a second pass loads the models again.
+            let first: (segments: [TranscriptSegment], speakers: Int)? = {
+                guard let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else { return nil }
+                return SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+            }()
+            guard let first else {
+                NSLog("VoiceType meeting: speaker models failed to load")
+                return nil
+            }
+            (labelled, count) = first
+            // More voices than the call app showed people speaking: one person split by the voice
+            // models (call audio, a voice that changes as they talk). The screen's count wins.
+            if let seen, count > seen {
+                NSLog("VoiceType meeting: %d voices, but the call app showed %d people: using %d", count, seen, seen)
+                if let fixed = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding, clusters: seen) {
+                    (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(fixed.process(samples)))
+                }
             }
         }
         // One other person: still a voice (1), so it can be named and remembered.

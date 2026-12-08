@@ -370,6 +370,12 @@ struct DictationPartsTests {
         #expect(DictationParts.leadingBreak("New paragraph. Second one.") == "\n\n")
         #expect(DictationParts.leadingBreak(", next line then") == "\n")
         #expect(DictationParts.leadingBreak("A new paragraph") == nil)
+        // Only the whole command, as the clean-up reads it: "new lines were added" is prose.
+        #expect(DictationParts.leadingBreak("New lines were added to the file.") == nil)
+        #expect(DictationParts.leadingBreak("Newlines are escaped") == nil)
+        #expect(DictationParts.leadingBreak("New paragraphs start here") == nil)
+        #expect(DictationParts.leadingBreak("New line") == "\n")
+        #expect(DictationParts.leadingBreak("newline, then") == "\n")
         let first = CleanupResult(raw: "a", stage1: "First.", text: "First.", polished: false)
         let second = CleanupResult(raw: "b", stage1: "Second.", text: "Second.", polished: false).after("\n\n")
         #expect(CleanupResult.joined([first, second], separator: " ").text == "First.\n\nSecond.")
