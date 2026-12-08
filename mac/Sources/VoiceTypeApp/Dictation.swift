@@ -299,7 +299,7 @@ final class Dictation {
     /// Transcribes and cleans up completed sentences while the user keeps talking. Measured on 40 real
     /// dictations (3-83 s, played back in real time): see the PR.
     private func segmentFinished(_ seg: Segment) {
-        guard let rec = recorder, let part = split.segmentFinished(seg, recorded: rec.recordedCount) else { return }
+        guard let rec = recorder, let part = split.segmentFinished(seg) else { return }
         let samples = rec.snapshot(part.range)
         let chunks = plan(samples, part.segments)
         guard !chunks.isEmpty else { return }

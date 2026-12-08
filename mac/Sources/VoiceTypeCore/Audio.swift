@@ -358,13 +358,14 @@ public struct DictationParts: Sendable {
     public init() {}
 
     /// A finished VAD segment. Returns the audio to decode now, with its speech segments (relative to
-    /// the range), if enough is waiting. `recorded`: samples captured so far. The part takes the padding
-    /// after the segment only as far as it was recorded: the VAD cuts long speech (8 s) with almost no
-    /// silence after it, and audio past `recorded` would be in neither part.
-    public mutating func segmentFinished(_ seg: Segment, recorded: Int = .max) -> (range: Range<Int>, segments: [Segment])? {
+    /// the range), if enough is waiting. After a pause the padding after the segment is already
+    /// recorded. When the VAD cut long speech (8 s), up to `pad` of it is in neither part: measured on
+    /// 40 real dictations, keeping it (in this part or the next) gave more word errors (677 → 701 and
+    /// 693, one invented sentence), as the piece is part of a word.
+    public mutating func segmentFinished(_ seg: Segment) -> (range: Range<Int>, segments: [Segment])? {
         segments.append(seg)
         guard seg.end - decodedUpTo >= minSamples else { return nil }
-        let r = decodedUpTo..<max(seg.end, min(seg.end + AudioChunker.pad, recorded))
+        let r = decodedUpTo..<(seg.end + AudioChunker.pad)
         decodedUpTo = r.upperBound
         return (r, Self.relative(segments, to: r))
     }

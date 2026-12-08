@@ -67,9 +67,6 @@ final class Recorder {
         }
     }
 
-    /// Samples captured so far.
-    var recordedCount: Int { queue.sync { samples.count } }
-
     /// Copy of already-captured audio, e.g. to transcribe the first minutes of a hands-free session.
     func snapshot(_ range: Range<Int>) -> [Float] {
         queue.sync {

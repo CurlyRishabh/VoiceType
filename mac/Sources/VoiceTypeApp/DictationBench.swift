@@ -138,7 +138,7 @@ enum DictationBench {
             fed = end
             for seg in v.drain() {
                 segsSeen.append(seg)
-                lock.lock(); let part = split.segmentFinished(seg, recorded: fed); lock.unlock()
+                lock.lock(); let part = split.segmentFinished(seg); lock.unlock()
                 guard let part else { continue }
                 let piece = Array(samples[part.range.clamped(to: 0..<fed)])
                 let speechMs = part.segments.reduce(0) { $0 + $1.length } * 1000 / sampleRate
