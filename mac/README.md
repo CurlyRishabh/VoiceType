@@ -251,7 +251,9 @@ models in `~/Library/Application Support/VoiceType/Models`; both are excluded fr
 
 ## Build from source
 
-Needs the Xcode Command Line Tools (`xcode-select --install`). Full Xcode isn't required.
+Needs the Xcode Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/)
+(`brew install uv`: the build stores the speaker model's weights as float16 with a pinned Python).
+Full Xcode isn't required.
 
 ```bash
 cd mac

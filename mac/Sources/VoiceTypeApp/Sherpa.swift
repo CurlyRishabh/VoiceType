@@ -325,7 +325,7 @@ enum MeetingSpeakers {
             NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
             return nil
         }
-        // The call app's count of people speaking (Teams / Slack): it caps the voices found below.
+        // The call app's count of people speaking (Teams / Slack): one person skips the voice models.
         let sightings = MeetingVoiceFiles.readSightings(folder)
         let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
         let seen = screenNames ? ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) : nil

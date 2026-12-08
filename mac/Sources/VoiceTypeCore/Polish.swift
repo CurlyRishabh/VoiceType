@@ -140,7 +140,15 @@ public struct CleanupResult: Sendable, Equatable {
     /// A long dictation cleaned up part by part (each part while you were still speaking), as one
     /// result. `polishMillis` is the last part's: the polish you waited for after you stopped.
     public static func joined(_ parts: [CleanupResult], separator: String) -> CleanupResult {
-        let kept = parts.filter { !$0.text.isEmpty }
+        var kept = parts.filter { !$0.text.isEmpty }
+        // A break before everything (the first part cleaned to nothing) is not typed.
+        while let first = kept.first, first.text.hasPrefix("\n") {
+            let text = first.text.trimmingCharacters(in: .newlines)
+            if text.isEmpty { kept.removeFirst(); continue }
+            kept[0] = CleanupResult(raw: first.raw, stage1: first.stage1.trimmingCharacters(in: .newlines), text: text, polished: first.polished,
+                                    polishMillis: first.polishMillis, fallbackReason: first.fallbackReason)
+            break
+        }
         guard kept.count > 1 else { return kept.first ?? CleanupResult(raw: "", stage1: "", text: "", polished: false) }
         // A part that starts with a line break ("new paragraph" said at its start) needs no separator.
         let text: (KeyPath<CleanupResult, String>) -> String = { k in

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the two pinned speaker-diarization models that ship inside VoiceType.app (about 30 MB),
+# Downloads the two pinned speaker-diarization models that ship inside VoiceType.app (about 17 MB),
 # used to tell the other people on a call apart ("Speaker 1", "Speaker 2"…). Verifies checksums.
 #   segmentation.onnx: pyannote segmentation-3.0, int8 export by sherpa-onnx (MIT, © CNRS)
 #   embedding.onnx:    3D-Speaker CAM++ English (VoxCeleb), from sherpa-onnx (Apache-2.0); its weights are
@@ -26,7 +26,7 @@ if ! ok "$DEST/embedding.onnx" "$EMB16_SHA"; then
   curl -fL --retry 3 -o "$TMP/emb.onnx" "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
   ok "$TMP/emb.onnx" "$EMB_SHA" || { echo "embedding checksum mismatch" >&2; exit 1; }
   # Pinned versions: the same bytes every time (checked below).
-  uv run --quiet --no-project --with onnx==1.17.0 --with numpy==2.1.3 python "$ROOT/scripts/fp16-weights.py" "$TMP/emb.onnx" "$TMP/emb16.onnx"
+  uv run --quiet --no-project --python 3.12 --with onnx==1.17.0 --with numpy==2.1.3 --with protobuf==5.29.3 python "$ROOT/scripts/fp16-weights.py" "$TMP/emb.onnx" "$TMP/emb16.onnx"
   ok "$TMP/emb16.onnx" "$EMB16_SHA" || { echo "float16 speaker model checksum mismatch" >&2; exit 1; }
   mv "$TMP/emb16.onnx" "$DEST/embedding.onnx"
 fi

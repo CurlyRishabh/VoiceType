@@ -363,7 +363,8 @@ public enum ScreenSpeakers {
         }
         var out: [Int: String] = [:]
         var taken = Set<String>()
-        for p in pairs.sorted(by: { $0.votes > $1.votes }) where out[p.voice] == nil && (shared || !taken.contains(p.name.lowercased())) {
+        // Ties go to the lower voice number: the same names every run.
+        for p in pairs.sorted(by: { ($0.votes, -$0.voice) > ($1.votes, -$1.voice) }) where out[p.voice] == nil && (shared || !taken.contains(p.name.lowercased())) {
             out[p.voice] = p.name
             taken.insert(p.name.lowercased())
         }

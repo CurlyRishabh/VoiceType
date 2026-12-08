@@ -383,5 +383,8 @@ struct DictationPartsTests {
         let onlyBreak = CleanupResult(raw: "New paragraph.", stage1: "", text: "", polished: false).after("\n\n")
         let third = CleanupResult(raw: "c", stage1: "Third.", text: "Third.", polished: false)
         #expect(CleanupResult.joined([first, onlyBreak, third], separator: " ").text == "First.\n\nThird.")
+        // The first part cleaned to nothing: no blank lines typed before the text.
+        let empty = CleanupResult(raw: "um", stage1: "", text: "", polished: false)
+        #expect(CleanupResult.joined([empty, second], separator: " ").text == "Second.")
     }
 }

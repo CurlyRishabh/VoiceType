@@ -19,7 +19,9 @@ for init in graph.initializer:
     if init.data_type != TensorProto.FLOAT or np.prod(init.dims) < MIN_ELEMENTS:
         kept.append(init)
         continue
-    half = numpy_helper.from_array(numpy_helper.to_array(init).astype(np.float16), init.name + "_fp16")
+    values = numpy_helper.to_array(init).astype(np.float16)
+    assert np.isfinite(values).all(), f"{init.name} does not fit in float16"
+    half = numpy_helper.from_array(values, init.name + "_fp16")
     kept.append(half)
     casts.append(helper.make_node("Cast", [half.name], [init.name], to=TensorProto.FLOAT, name=init.name + "_to_fp32"))
 del graph.initializer[:]

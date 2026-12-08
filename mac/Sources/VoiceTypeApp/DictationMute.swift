@@ -19,7 +19,10 @@ final class DictationMute {
     /// What VoiceType muted: per device, the mute elements it switched (speakerQueue only).
     private var speakers: [(device: AudioObjectID, uid: String?, elements: [UInt32])] = []
     /// The call VoiceType muted: its button, and the window it is in (callQueue only).
-    private var call: (button: AXUIElement, window: AXUIElement?, app: String, pressedAt: TimeInterval)?
+    private var call: (button: AXUIElement, window: AXUIElement?, app: String, callApp: CallApps.App?, pressedAt: TimeInterval)?
+    /// The call VoiceType last unmuted: still in the call for a moment, though Slack reopens its mic
+    /// only after a while (a dictation right after must mute it again). callQueue only.
+    private var lastUnmuted: (app: CallApps.App, at: TimeInterval)?
     /// The call VoiceType muted, while it is muted. Slack closes the mic when you mute: without this,
     /// a long dictation would look like the end of the call (and stop a meeting recording of it).
     static let heldCall = Mutex<CallApps.App?>(nil)
@@ -167,7 +170,8 @@ final class DictationMute {
             return
         }
         // The native call apps that have the mic open now (a muted Slack huddle closes the mic: nothing to do).
-        let inCall = Set((CallDetector.testCall() ?? CallDetector.appsUsingMic()).filter { !$0.isBrowser }.map(\.name))
+        var inCall = Set((CallDetector.testCall() ?? CallDetector.appsUsingMic()).filter { !$0.isBrowser }.map(\.name))
+        if let last = lastUnmuted, ProcessInfo.processInfo.systemUptime - last.at < 5 { inCall.insert(last.app.name) }
         guard !inCall.isEmpty else {
             Self.note("call mic: no call app has the mic open")
             return
@@ -194,11 +198,18 @@ final class DictationMute {
                     alreadyMuted.append(name)
                     continue
                 }
-                guard AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success else {
+                // A busy Electron app may answer the press late: a longer wait than for reading, and
+                // when it still reports a failure, the button itself says whether the press landed.
+                AXUIElementSetMessagingTimeout(button.element, 1.0)
+                let pressed = AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success
+                    || Self.wait(for: .muted, on: button.element, upTo: 0.5)
+                guard pressed else {
+                    known[pid] = nil // look for the button afresh next time
                     Self.note("\(name) mic button didn't press")
                     return
                 }
-                call = (button.element, Self.window(of: button.element), name, ProcessInfo.processInfo.systemUptime)
+                call = (button.element, Self.window(of: button.element), name, CallApps.app(bundleID: app.bundleIdentifier ?? ""),
+                        ProcessInfo.processInfo.systemUptime)
                 Self.heldCall.withLock { $0 = CallApps.app(bundleID: app.bundleIdentifier ?? "") }
                 Self.note("muted the mic in \(name)")
                 return
@@ -231,11 +242,14 @@ final class DictationMute {
                 state = found.state
             }
             if state == .muted {
-                guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+                AXUIElementSetMessagingTimeout(button, 1.0)
+                let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+                let confirmed = Self.wait(for: .live, on: button, upTo: 0.6)
+                guard pressed || confirmed else {
                     Self.note("couldn't unmute the mic in \(call.app)")
                     return
                 }
-                let confirmed = Self.wait(for: .live, on: button, upTo: 0.6)
+                if let app = call.callApp { lastUnmuted = (app, ProcessInfo.processInfo.systemUptime) }
                 Self.note("unmuted the mic in \(call.app)\(confirmed ? "" : " (not shown yet)")")
                 return
             }

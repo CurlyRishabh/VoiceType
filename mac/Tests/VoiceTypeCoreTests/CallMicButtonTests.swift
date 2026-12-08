@@ -26,6 +26,8 @@ struct CallMicButtonTests {
         // A tooltip sentence neither blocks nor needs to match.
         #expect(CallMicButton.state(["Mute"], help: "Mute your microphone so others can't hear you") == .live)
         #expect(CallMicButton.state(["Mic"], help: "Unmute (⌘⇧Space)") == .muted)
+        // A status next to the action: never pressed.
+        #expect(CallMicButton.state(["Microphone muted", "Mute"]) == nil)
     }
 
     @Test func leavesOtherButtonsAlone() {
@@ -35,7 +37,9 @@ struct CallMicButtonTests {
                       "Mute, currently muted",
                       // A name or channel after the delimiter is not a shortcut hint, even when a hint word is inside it.
                       "Mute (Walter)", "Mute, #space-team", "Mute (Salt Lake office)", "Mute – shift lead", "Mute (options)",
-                      "Mute (1)", "Mute, A"] {
+                      "Mute (1)", "Mute, A",
+                      "Mute, #f1", "Mute, #opt", "Mute (Option 1)", "Mute (Shift)", "Mute (Shift A)", "Mute (Alt 2)", "Mute (⌘)",
+                      "Mute audio", "Turn off audio"] {
             #expect(CallMicButton.state([label]) == nil, "\(label)")
         }
     }

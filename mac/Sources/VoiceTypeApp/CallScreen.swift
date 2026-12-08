@@ -107,29 +107,38 @@ final class CallScreenWatcher {
             if was != true { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
             enabled[pid] = was == false
         }
-        var windows = CallWindows.listed(app)
-        let now = ProcessInfo.processInfo.systemUptime
-        if let cached = offSpace[pid], now - cached.at < Self.offSpaceEvery {} else {
-            offSpace[pid] = (now, CallWindows.otherSpaces(pid: pid, budget: 0.1))
+        // This Space's windows first; windows on other Spaces (looked up again every `offSpaceEvery`
+        // seconds) only when nobody was found here: the call in its own Space while you work full screen.
+        let here = CallWindows.listed(app)
+        var found = scanRanked(here, pid: pid, deadline: deadline, titledOnly: titledOnly)
+        if found.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let cached = offSpace[pid], now - cached.at < Self.offSpaceEvery {} else {
+                offSpace[pid] = (now, CallWindows.otherSpaces(pid: pid, budget: min(0.1, deadline - now)))
+            }
+            let elsewhere = (offSpace[pid]?.windows ?? []).filter { w in !here.contains { CFEqual($0, w) } }
+            found = scanRanked(elsewhere, pid: pid, deadline: deadline, titledOnly: titledOnly)
         }
-        for w in offSpace[pid]?.windows ?? [] where !windows.contains(where: { CFEqual($0, w) }) { windows.append(w) }
-        // Call windows first: the one that had names last time, then any titled like a call.
+        return found
+    }
+
+    /// Call windows first (the one that had names last time, then any titled like a call), one call
+    /// window per app.
+    private func scanRanked(_ windows: [AXUIElement], pid: pid_t, deadline: TimeInterval, titledOnly: Bool) -> [String] {
         let hot = hotWindows[pid]?.lowercased()
         let ranked = windows.map { w -> (window: AXUIElement, title: String, rank: Int) in
             let title = Self.attribute(w, kAXTitleAttribute) as? String ?? ""
             return (w, title, Self.rank(title.lowercased(), hot: hot))
         }.sorted { $0.rank > $1.rank }
-        var found: [String] = []
         for w in ranked where !titledOnly || w.rank > 0 {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             let names = scan(w.window, deadline: deadline)
             if !names.isEmpty {
-                found += names
                 hotWindows[pid] = w.title
-                break // one call window per app
+                return names
             }
         }
-        return found
+        return []
     }
 
     private static func rank(_ title: String, hot: String?) -> Int {
@@ -146,6 +155,7 @@ final class CallScreenWatcher {
         while next < queue.count, next < Self.maxElements, ProcessInfo.processInfo.systemUptime < deadline {
             let e = queue[next]
             next += 1
+            AXUIElementSetMessagingTimeout(e, 0.1) // children don't take the app's timeout
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e, Self.attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
                   let v = values as? [AnyObject], v.count == 6 else { continue }

@@ -20,13 +20,19 @@ public enum CallMicButton {
         var found: State?
         for label in labels + [help].compactMap({ $0 }) where label != help || found == nil {
             guard let s = state(of: label) else {
-                if label != help, namesOtherMute(label) { return nil }
+                // "Mute Priya", or a status ("Microphone muted"): not a button to press.
+                if label != help, namesOtherMute(label) || isStatus(label) { return nil }
                 continue
             }
             if found == nil { found = s }
         }
         guard let found else { return nil }
         return found == .live && toggledOn == true ? .muted : found
+    }
+
+    /// A status line, not an action: "Microphone muted", "You are unmuted".
+    static func isStatus(_ label: String) -> Bool {
+        label.lowercased().split { !$0.isLetter }.contains { $0 == "muted" || $0 == "unmuted" }
     }
 
     /// Starts with a mute verb but is not the mic: "Mute Priya", "Mute notifications".
@@ -41,15 +47,23 @@ public enum CallMicButton {
     /// "⌘+Shift+M)", "Ctrl+Shift+Space", "F5": only keys, with a modifier or function key. "Walter)",
     /// "#space-team", "shift lead" or "(1)" are not (a key word inside a name doesn't count).
     static func isShortcutHint(_ s: Substring) -> Bool {
+        // Only key characters: "#general", "@priya", "(Shift)" alone are not shortcuts.
+        let allowed = CharacterSet.alphanumerics.union(.whitespaces).union(CharacterSet(charactersIn: "+-)]⌘⌥⌃⇧"))
+        guard s.unicodeScalars.allSatisfy(allowed.contains) else { return false }
         let words = s.split { !$0.isLetter && !$0.isNumber }.map { $0.lowercased() }
         let isFKey: (String) -> Bool = { $0.first == "f" && (1...20).contains(Int($0.dropFirst()) ?? 0) }
-        let allKeys = words.allSatisfy { modifierWords.contains($0) || $0 == "space" || $0.count == 1 || isFKey($0) }
-        let hasTrigger = s.contains(where: modifierGlyphs.contains) || words.contains { modifierWords.contains($0) || isFKey($0) }
-        return allKeys && hasTrigger
+        let isModifier: (String) -> Bool = { modifierWords.contains($0) }
+        let glyph = s.contains(where: modifierGlyphs.contains)
+        let allKeys = words.allSatisfy { isModifier($0) || $0 == "space" || $0.count == 1 || isFKey($0) }
+        // A key besides the modifiers ("⌘⇧M", "Ctrl+Shift+Space", "F5"), joined by + or - when spelled out.
+        let hasKey = words.contains { !isModifier($0) }
+        let joined = glyph || words.count == 1 || s.contains("+") || s.contains("-")
+        return allKeys && hasKey && (glyph || words.contains(where: isModifier) || words.contains(where: isFKey)) && joined
     }
 
     private static let verbs: [(String, State)] = [("unmute", .muted), ("mute", .live), ("turn on", .muted), ("turn off", .live)]
-    private static let objects: Set<String> = ["", "mic", "microphone", "audio", "my audio", "my mic", "my microphone", "yourself"]
+    // Not bare "audio": "Mute audio" is also a video player's button.
+    private static let objects: Set<String> = ["", "mic", "microphone", "my audio", "my mic", "my microphone", "yourself"]
 
     static func state(of label: String) -> State? {
         var l = label.lowercased()
