@@ -33,7 +33,9 @@ final class CallDetector {
     private(set) var activeCall: CallApps.App?
 
     private func poll() {
-        let apps = Self.testCall() ?? Self.appsUsingMic()
+        var apps = Self.testCall() ?? Self.appsUsingMic()
+        // Muted by a dictation (Slack then closes the mic): still in the call.
+        if let held = DictationMute.heldCall.withLock({ $0 }), !apps.contains(held) { apps.append(held) }
         let event = watch.feed(apps, now: ProcessInfo.processInfo.systemUptime)
         let active = watch.active
         DispatchQueue.main.async {
@@ -53,7 +55,7 @@ final class CallDetector {
     }()
     private static let launched = ProcessInfo.processInfo.systemUptime
 
-    private static func testCall() -> [CallApps.App]? {
+    static func testCall() -> [CallApps.App]? {
         guard let t = testCallSpec else { return nil }
         let s = ProcessInfo.processInfo.systemUptime - launched
         return s >= t.from && s < t.to ? [t.app] : []

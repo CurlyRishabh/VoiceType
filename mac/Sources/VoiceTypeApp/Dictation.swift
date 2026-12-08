@@ -53,6 +53,9 @@ final class Dictation {
     private var split = DictationParts()
     private var parts: [Task<CleanupResult, Never>] = []
     private var warmTimer: Timer?
+    /// Speakers and the call mic, silenced while you dictate when asked (Settings › Dictation).
+    private let mute = DictationMute()
+    private var muted = false
 
     static let holdLimitMillis = 5 * 60_000
     static let handsFreeLimitMillis = 15 * 60_000
@@ -133,6 +136,7 @@ final class Dictation {
         Self.cue(Self.startSound) // after the mic is live, so the sound means "speak now"
         recorder = rec
         handsFree = false
+        muted = false
         split = DictationParts()
         parts = []
         startedAt = Date()
@@ -169,6 +173,35 @@ final class Dictation {
         guard let rec = recorder else { return }
         handsFree = true
         rec.maxDurationMillis = Self.handsFreeLimitMillis
+        kept()
+    }
+
+    /// The recording is a real dictation (a hold or hands-free), not a quick tap: mute the speakers
+    /// and the call mic if asked. Not on key-down, so a tap or a double-tap's first tap changes nothing.
+    func kept() {
+        guard recorder != nil, !muted else { return }
+        let d = UserDefaults.standard
+        let speakers = d.bool(forKey: Key.muteSpeakers), callMic = d.bool(forKey: Key.muteCallMic)
+        guard speakers || callMic else { return }
+        muted = true
+        // Let the start sound finish first.
+        let played = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+        let sound = d.bool(forKey: Key.sounds) ? (Self.startSound?.duration ?? 0) : 0
+        mute.begin(speakers: speakers, callMic: callMic, speakersAfter: max(0, sound - played))
+    }
+
+    /// Speakers back on (before the stop sound), call mic back on.
+    private func unmute() {
+        guard muted else { return }
+        muted = false
+        mute.end()
+    }
+
+    /// At quit: everything back on before the app exits.
+    func unmuteAndWait() {
+        guard muted else { return }
+        muted = false
+        mute.end(wait: true)
     }
 
     /// Throws the recording away (single tap, fn+key shortcut, esc, ✕).
@@ -177,6 +210,7 @@ final class Dictation {
         recorder?.cancel()
         recorder = nil
         warmTimer?.invalidate()
+        unmute()
         handsFree = false
         parts.forEach { $0.cancel() }
         split = DictationParts()
@@ -192,6 +226,7 @@ final class Dictation {
         state = .transcribing
         let gen = generation
         let captured = rec.stop()
+        unmute()
         Self.cue(Self.stopSound) // after stopping, so the sound isn't recorded
         let spec = self.spec
 

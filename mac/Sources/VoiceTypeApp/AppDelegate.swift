@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             return
         }
         AppSettings.registerDefaults()
+        DictationMute.restoreLeftovers()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -157,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// whisper.cpp's Metal backend aborts the process at exit if a model is still loaded.
     func applicationWillTerminate(_ notification: Notification) {
         scratchpad.saveNow()
+        dictation.unmuteAndWait()
         speech.releaseAndWait()
     }
 
@@ -232,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         case .begin:
             if !dictation.begin() { gesture.reset() }
         case .becameHold:
-            break
+            dictation.kept()
         case .becameHandsFree:
             guard dictation.isRecording else { gesture.reset(); return }
             dictation.enterHandsFree()

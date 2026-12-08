@@ -688,6 +688,8 @@ struct SettingsPane: View {
     @AppStorage(Key.sounds) var sounds = true
     @AppStorage(Key.learnCorrections) var learnCorrections = true
     @AppStorage(Key.screenNames) var screenNames = true
+    @AppStorage(Key.muteSpeakers) var muteSpeakers = false
+    @AppStorage(Key.muteCallMic) var muteCallMic = false
     @AppStorage(Key.language) var language = "en"
     @AppStorage(Key.englishEngine) var engine = EngineKind.hindiEnglish.rawValue
     @AppStorage(Key.script) var script = "latin"
@@ -777,6 +779,20 @@ struct SettingsPane: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Spell names on screen right")
                         Text("Names in the window you’re dictating into (who you’re messaging, people in the conversation) are given to the speech model as spelling hints. Read on this Mac for that dictation only; never saved.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                Toggle(isOn: $muteSpeakers) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mute speakers while dictating")
+                        Text("Music, videos and calls go silent while VoiceType listens, and come back when you stop. A device you had muted stays muted.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                Toggle(isOn: $muteCallMic) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mute my mic in calls while dictating")
+                        Text("In a Teams, Slack, Zoom or FaceTime call, VoiceType presses the app’s mute button while you dictate and unmutes you when you stop, so the call doesn’t hear you. If you were already muted, nothing changes. Calls in a browser are not muted. Needs Accessibility.")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }

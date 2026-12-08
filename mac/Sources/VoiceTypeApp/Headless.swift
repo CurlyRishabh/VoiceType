@@ -290,4 +290,17 @@ enum Headless {
         }
         dispatchMain()
     }
+
+    /// Mutes the call app's mic as a dictation would, waits, then unmutes (prints each step).
+    static func muteCall(_ all: [String]) -> Never {
+        let seconds = all.count > 2 ? Double(all[2]) ?? 2 : 2
+        DictationMute.echo = true
+        let mute = DictationMute()
+        mute.begin(speakers: false, callMic: true, speakersAfter: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            mute.end(wait: true)
+            exit(0)
+        }
+        dispatchMain()
+    }
 }

@@ -9,6 +9,8 @@ import VoiceTypeCore
 //   scripts/test-audio.sh runs a clip through every language/translate mode.
 //   VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto]  (scripts/test-meeting.sh)
 //   VoiceType --corrections <text> [seconds]  (scripts/test-corrections.sh: learning from your edits)
+//   VoiceType --mute-call [seconds]  (mutes the call app's mic as a dictation would, then unmutes;
+//     VOICETYPE_TEST_CALL="us.zoom.xos 0 999" names the call app without a real call)
 // Set VOICETYPE_PROMPT="Term one, Term two" to test the whisper.cpp vocabulary prompt.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--corrections" {
     Headless.corrections(CommandLine.arguments)
@@ -21,6 +23,9 @@ if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--bench" {
 }
 if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--dictate-bench" {
     DictationBench.run(CommandLine.arguments)
+}
+if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--mute-call" {
+    Headless.muteCall(CommandLine.arguments)
 }
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--selftest" {
     Headless.selftest(CommandLine.arguments)
