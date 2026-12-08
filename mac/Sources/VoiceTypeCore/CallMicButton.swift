@@ -14,12 +14,25 @@ public enum CallMicButton {
 
     /// The button's state, from its labels (description, title, help); nil when it isn't the mic button.
     /// `toggledOn`: a toggle button's value. One labelled "Mute" that is on shows you muted.
-    public static func state(_ labels: [String], toggledOn: Bool? = nil) -> State? {
-        for label in labels {
-            guard let s = state(of: label) else { continue }
-            return s == .live && toggledOn == true ? .muted : s
+    /// A button with a name for something else ("Mute Priya" with a title "Mute") is not the mic button.
+    /// `help` (a tooltip, often a whole sentence) can match, but never rules a button out.
+    public static func state(_ labels: [String], help: String? = nil, toggledOn: Bool? = nil) -> State? {
+        var found: State?
+        for label in labels + [help].compactMap({ $0 }) where label != help || found == nil {
+            guard let s = state(of: label) else {
+                if label != help, namesOtherMute(label) { return nil }
+                continue
+            }
+            if found == nil { found = s }
         }
-        return nil
+        guard let found else { return nil }
+        return found == .live && toggledOn == true ? .muted : found
+    }
+
+    /// Starts with a mute verb but is not the mic: "Mute Priya", "Mute notifications".
+    static func namesOtherMute(_ label: String) -> Bool {
+        let l = label.lowercased().trimmingCharacters(in: .whitespaces)
+        return verbs.contains { l.hasPrefix($0.0 + " ") || l == $0.0 } && state(of: label) == nil
     }
 
     private static let modifierGlyphs: Set<Character> = ["⌘", "⌥", "⌃", "⇧"]

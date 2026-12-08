@@ -353,16 +353,21 @@ enum MeetingSpeakers {
         if count == 1 {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
         }
+        // Names: the call app's screen first (it knows who is talking). Voices the screen gives the same
+        // name are one person the voice models split (call audio): joined before prints are made.
+        var screenNamed: [Int: String] = [:]
+        if screenNames {
+            let named = ScreenSpeakers.names(segments: labelled, sightings: sightings, shared: true).filter { $0.key > 0 }
+            (labelled, screenNamed, count) = ScreenSpeakers.merged(labelled, names: named)
+        }
         var found = Found(segments: labelled, speakers: count)
+        found.names = screenNamed
         // Voice prints only with "Remember voices" on: they are personal data.
         let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
         if remember, count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
             found.prints = voicePrints(labelled, reader: reader, printer: printer)
         }
-        // Names: the call app's screen first (it knows who is talking), then remembered voices.
-        if screenNames {
-            found.names = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
-        }
+        // Then remembered voices.
         if remember {
             let left = found.prints.filter { found.names[$0.key] == nil }
             let taken = Set(found.names.values.map { $0.lowercased() })

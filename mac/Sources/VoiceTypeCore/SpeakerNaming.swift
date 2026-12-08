@@ -340,7 +340,9 @@ public enum ScreenSpeakers {
     /// sightings and over half of its votes; each name goes to one voice. Stuck names and yours never count.
     /// With one voice found, the name needs `oneVoiceShare` of the votes: two people the speaker
     /// models could not tell apart (6 and 4 sightings) stay unnamed, not all under one name.
-    public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting]) -> [Int: String] {
+    /// `shared`: a name may go to several voices, each with its own clear votes (one person the voice
+    /// models split in two); `merged` then joins them.
+    public static func names(segments: [TranscriptSegment], sightings: [ScreenSighting], shared: Bool = false) -> [Int: String] {
         let others = segments.filter { $0.channel == .others }
         let share = Set(others.map { $0.voice ?? 0 }).count == 1 ? oneVoiceShare : 0.5
         let excluded = stuckNames(sightings: sightings, others: others).union(myNames(sightings: sightings, segments: segments))
@@ -361,10 +363,28 @@ public enum ScreenSpeakers {
         }
         var out: [Int: String] = [:]
         var taken = Set<String>()
-        for p in pairs.sorted(by: { $0.votes > $1.votes }) where out[p.voice] == nil && !taken.contains(p.name.lowercased()) {
+        for p in pairs.sorted(by: { $0.votes > $1.votes }) where out[p.voice] == nil && (shared || !taken.contains(p.name.lowercased())) {
             out[p.voice] = p.name
             taken.insert(p.name.lowercased())
         }
         return out
+    }
+
+    /// Voices that got the same name are one person: joined under the first of them, then numbered
+    /// 1, 2, 3… again in order. Returns the segments, the names by new voice, and the voice count.
+    public static func merged(_ segments: [TranscriptSegment], names: [Int: String]) -> (segments: [TranscriptSegment], names: [Int: String], speakers: Int) {
+        var first: [String: Int] = [:]
+        for (v, n) in names.sorted(by: { $0.key < $1.key }) where first[n.lowercased()] == nil { first[n.lowercased()] = v }
+        let target: (Int) -> Int = { v in names[v].flatMap { first[$0.lowercased()] } ?? v }
+        let voices = Set(segments.compactMap { $0.voice }.map(target)).sorted()
+        let renumber = Dictionary(uniqueKeysWithValues: voices.enumerated().map { ($1, $0 + 1) })
+        let out = segments.map { s -> TranscriptSegment in
+            var s = s
+            if let v = s.voice { s.voice = renumber[target(v)] }
+            return s
+        }
+        var outNames: [Int: String] = [:]
+        for (v, n) in names { if let nv = renumber[target(v)] { outNames[nv] = n } }
+        return (out, outNames, voices.count)
     }
 }

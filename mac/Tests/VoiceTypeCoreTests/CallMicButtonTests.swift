@@ -19,6 +19,13 @@ struct CallMicButtonTests {
         // A toggle that stays "Mute" and is switched on: you are muted.
         #expect(CallMicButton.state(["Mute"], toggledOn: true) == .muted)
         #expect(CallMicButton.state(["Mute"], toggledOn: false) == .live)
+        // One label names something else: never the mic button, whatever the other labels say.
+        #expect(CallMicButton.state(["Mute Priya", "Mute"]) == nil)
+        #expect(CallMicButton.state(["Mute", "Mute notifications"]) == nil)
+        #expect(CallMicButton.state(["Mute mic (⌘+Shift+M)", "Mute"]) == .live)
+        // A tooltip sentence neither blocks nor needs to match.
+        #expect(CallMicButton.state(["Mute"], help: "Mute your microphone so others can't hear you") == .live)
+        #expect(CallMicButton.state(["Mic"], help: "Unmute (⌘⇧Space)") == .muted)
     }
 
     @Test func leavesOtherButtonsAlone() {

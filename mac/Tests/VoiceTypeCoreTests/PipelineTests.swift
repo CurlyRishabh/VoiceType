@@ -379,5 +379,9 @@ struct DictationPartsTests {
         let first = CleanupResult(raw: "a", stage1: "First.", text: "First.", polished: false)
         let second = CleanupResult(raw: "b", stage1: "Second.", text: "Second.", polished: false).after("\n\n")
         #expect(CleanupResult.joined([first, second], separator: " ").text == "First.\n\nSecond.")
+        // A part that was only the command (cleaned to nothing) still breaks before the next one.
+        let onlyBreak = CleanupResult(raw: "New paragraph.", stage1: "", text: "", polished: false).after("\n\n")
+        let third = CleanupResult(raw: "c", stage1: "Third.", text: "Third.", polished: false)
+        #expect(CleanupResult.joined([first, onlyBreak, third], separator: " ").text == "First.\n\nThird.")
     }
 }

@@ -128,8 +128,9 @@ public struct CleanupResult: Sendable, Equatable {
 
     /// The same result after a line break: a part that began with "new paragraph" (the clean-up drops
     /// a break at the start of a text).
+    /// A part that was only "new paragraph" keeps just the break, for the part after it.
     public func after(_ lineBreak: String?) -> CleanupResult {
-        guard let lineBreak, !text.isEmpty else { return self }
+        guard let lineBreak else { return self }
         var r = CleanupResult(raw: raw, stage1: lineBreak + stage1, text: lineBreak + text, polished: polished)
         r.polishMillis = polishMillis
         r.fallbackReason = fallbackReason
@@ -144,7 +145,7 @@ public struct CleanupResult: Sendable, Equatable {
         // A part that starts with a line break ("new paragraph" said at its start) needs no separator.
         let text: (KeyPath<CleanupResult, String>) -> String = { k in
             kept.map { $0[keyPath: k] }.reduce("") { all, next in
-                all.isEmpty ? next : all + (next.hasPrefix("\n") ? "" : separator) + next
+                all.isEmpty ? next : all + (next.hasPrefix("\n") || all.hasSuffix("\n") ? "" : separator) + next
             }
         }
         let reasons = Array(Set(kept.compactMap(\.fallbackReason))).sorted()

@@ -169,6 +169,30 @@ import Testing
         #expect(n == [1: "Priya", 2: "Rishabh"])
     }
 
+    /// Two people the voice models split into four voices: the screen names each piece, and the
+    /// pieces with the same name are joined, so two speakers, numbered 1 and 2.
+    @Test func voicesWithTheSameNameAreJoined() {
+        let segs = [o(0, 10, 1), o(10, 20, 2), o(20, 30, 3), o(30, 40, 4)]
+        var s: [ScreenSighting] = []
+        for t in 1...39 where t % 10 != 0 {
+            let name = (t / 10) % 2 == 0 ? "Priya" : "Rahul"
+            s.append(ScreenSighting(at: Double(t), names: [name]))
+        }
+        #expect(ScreenSpeakers.names(segments: segs, sightings: s).count == 2) // one voice per name: two pieces unnamed
+        let named = ScreenSpeakers.names(segments: segs, sightings: s, shared: true)
+        #expect(named == [1: "Priya", 2: "Rahul", 3: "Priya", 4: "Rahul"])
+        let m = ScreenSpeakers.merged(segs, names: named)
+        #expect(m.speakers == 2)
+        let joined: [Int?] = m.segments.map { $0.voice }
+        #expect(joined == [1, 2, 1, 2])
+        #expect(m.names == [1: "Priya", 2: "Rahul"])
+        // Unnamed voices keep their own number.
+        let partly = ScreenSpeakers.merged(segs + [o(40, 50, 5)], names: [1: "Priya", 3: "Priya"])
+        let voices: [Int?] = partly.segments.map { $0.voice }
+        #expect(voices == [1, 2, 1, 3, 4])
+        #expect(partly.speakers == 4)
+    }
+
     /// One voice found, two people on screen (6 and 4 sightings): not all lines under one name.
     @Test func oneVoiceTwoPeopleStaysUnnamed() {
         let segs = [o(0, 30, 1)]

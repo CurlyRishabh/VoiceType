@@ -22,10 +22,11 @@ enum CallWindows {
         token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f636f)) { Data($0) })
         var out: [AXUIElement] = []
         for id in UInt64(0)..<1000 {
-            if id % 50 == 0, ProcessInfo.processInfo.systemUptime > deadline { break }
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { break }
             token.replaceSubrange(12..<20, with: withUnsafeBytes(of: id) { Data($0) })
             guard let e = create(token as CFData)?.takeRetainedValue() else { continue }
-            AXUIElementSetMessagingTimeout(e, 0.05)
+            AXUIElementSetMessagingTimeout(e, Float(min(0.05, left)))
             var role: AnyObject?
             if AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .success, role as? String == kAXWindowRole as String {
                 out.append(e)

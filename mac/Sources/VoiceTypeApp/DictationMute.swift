@@ -16,8 +16,10 @@ final class DictationMute {
     private let callQueue = DispatchQueue(label: "dictation-mute-call", qos: .userInitiated)
     /// Raised by every begin and end: work for an older dictation stops.
     private let current = Atomic<Int>(0)
-    private var speakers: [(device: AudioObjectID, uid: String?)] = [] // speakerQueue only
-    private var call: (button: AXUIElement, pid: pid_t, app: String, pressedAt: TimeInterval)? // callQueue only
+    /// What VoiceType muted: per device, the mute elements it switched (speakerQueue only).
+    private var speakers: [(device: AudioObjectID, uid: String?, elements: [UInt32])] = []
+    /// The call VoiceType muted: its button, and the window it is in (callQueue only).
+    private var call: (button: AXUIElement, window: AXUIElement?, app: String, pressedAt: TimeInterval)?
     /// The call VoiceType muted, while it is muted. Slack closes the mic when you mute: without this,
     /// a long dictation would look like the end of the call (and stop a meeting recording of it).
     static let heldCall = Mutex<CallApps.App?>(nil)
@@ -59,33 +61,46 @@ final class DictationMute {
     private static let leftoverKey = "dictation_muted_outputs"
 
     private func muteSpeakers() {
-        for device in Self.outputsInUse() where Self.isMuted(device) == false && Self.setMute(device, true) {
-            speakers.append((device, AudioDevices.uid(device)))
+        for device in Self.outputsInUse() {
+            // Only channels that are on now: one you muted stays muted afterwards.
+            let switched = Self.muteElements(device).filter { Self.isMuted(device, $0) == false && Self.setMute(device, $0, true) }
+            if !switched.isEmpty { speakers.append((device, AudioDevices.uid(device), switched)) }
         }
-        let uids = speakers.compactMap(\.uid)
-        if !uids.isEmpty { UserDefaults.standard.set(uids, forKey: Self.leftoverKey) }
+        Self.leftovers = Self.leftovers.union(speakers.compactMap(\.uid))
         if speakers.isEmpty { Self.note("speakers: nothing to mute (already muted, or no mute control)") }
     }
 
     private func restoreSpeakers() {
+        var restored = Set<String>()
         for s in speakers {
             // A headset that reconnected meanwhile has a new id: find it again by its UID.
-            let device = AudioDevices.isAlive(s.device) ? s.device : s.uid.flatMap(Self.device(uid:))
-            if let device, Self.isMuted(device) == true { _ = Self.setMute(device, false) }
+            guard let device = AudioDevices.isAlive(s.device) ? s.device : s.uid.flatMap(Self.device(uid:)) else { continue }
+            let ok = s.elements.allSatisfy { Self.isMuted(device, $0) != true || Self.setMute(device, $0, false) }
+            if ok, let uid = s.uid { restored.insert(uid) }
         }
+        // A device that is gone or didn't unmute stays listed: put right at the next launch.
+        Self.leftovers.subtract(restored)
         speakers = []
-        UserDefaults.standard.removeObject(forKey: Self.leftoverKey)
     }
 
-    /// At launch: unmutes devices a dictation muted when VoiceType didn't get to put them back.
+    /// Output devices muted by VoiceType and not yet unmuted, by UID (persisted).
+    private static var leftovers: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: leftoverKey) ?? []) }
+        set { newValue.isEmpty ? UserDefaults.standard.removeObject(forKey: leftoverKey) : UserDefaults.standard.set(newValue.sorted(), forKey: leftoverKey) }
+    }
+
+    /// At launch: unmutes devices a dictation muted when VoiceType didn't get to put them back. A
+    /// device that isn't connected stays listed for the next launch.
     static func restoreLeftovers() {
-        guard let uids = UserDefaults.standard.stringArray(forKey: leftoverKey) else { return }
+        let uids = leftovers
+        guard !uids.isEmpty else { return }
+        var done = Set<String>()
         for uid in uids {
-            guard let device = device(uid: uid), isMuted(device) == true else { continue }
-            _ = setMute(device, false)
+            guard let device = device(uid: uid) else { continue }
+            if muteElements(device).allSatisfy({ isMuted(device, $0) != true || setMute(device, $0, false) }) { done.insert(uid) }
         }
-        UserDefaults.standard.removeObject(forKey: leftoverKey)
-        note("speakers left muted by the last run unmuted (\(uids.count))")
+        leftovers = uids.subtracting(done)
+        note("speakers left muted by the last run unmuted (\(done.count) of \(uids.count))")
     }
 
     /// The default output, plus every real output device something is playing through (a call app
@@ -127,21 +142,17 @@ final class DictationMute {
         return [1, 2].filter(settable)
     }
 
-    private static func isMuted(_ device: AudioObjectID) -> Bool? {
-        guard let element = muteElements(device).first else { return nil }
+    private static func isMuted(_ device: AudioObjectID, _ element: UInt32) -> Bool? {
         var addr = muteAddress(element)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr ? value != 0 : nil
     }
 
-    private static func setMute(_ device: AudioObjectID, _ on: Bool) -> Bool {
-        let elements = muteElements(device)
+    private static func setMute(_ device: AudioObjectID, _ element: UInt32, _ on: Bool) -> Bool {
+        var addr = muteAddress(element)
         var value: UInt32 = on ? 1 : 0
-        return !elements.isEmpty && elements.allSatisfy { element in
-            var addr = muteAddress(element)
-            return AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
-        }
+        return AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
     }
 
     // MARK: - Call mic
@@ -187,7 +198,7 @@ final class DictationMute {
                     Self.note("\(name) mic button didn't press")
                     return
                 }
-                call = (button.element, pid, name, ProcessInfo.processInfo.systemUptime)
+                call = (button.element, Self.window(of: button.element), name, ProcessInfo.processInfo.systemUptime)
                 Self.heldCall.withLock { $0 = CallApps.app(bundleID: app.bundleIdentifier ?? "") }
                 Self.note("muted the mic in \(name)")
                 return
@@ -203,7 +214,9 @@ final class DictationMute {
 
     /// Unmutes the call if it still shows the mute VoiceType pressed. Right after the press the app
     /// may not have flipped the button yet, and Electron apps may swap the button for a new one: it
-    /// waits briefly and looks for the button again before deciding you unmuted yourself.
+    /// waits briefly and looks for the button again, in the same window only (another call joined
+    /// muted meanwhile is never unmuted), before deciding you unmuted yourself or the call ended.
+    /// It then waits for the button to show the mic on, so a dictation right after sees the truth.
     private func restoreCall() {
         guard let call else { return }
         self.call = nil
@@ -212,20 +225,42 @@ final class DictationMute {
         let until = max(call.pressedAt + 0.6, ProcessInfo.processInfo.systemUptime + 0.2)
         while true {
             var state = Self.state(button)
-            if state == nil, let found = micButton(pid: call.pid, gen: nil) {
+            // A closed window answers nothing, so the search finds nothing.
+            if state == nil, let window = call.window, let found = Self.search([window], deadline: ProcessInfo.processInfo.systemUptime + 0.2) {
                 button = found.element
                 state = found.state
-                known[call.pid] = button
             }
             if state == .muted {
-                let ok = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-                Self.note("\(ok ? "unmuted" : "couldn't unmute") the mic in \(call.app)")
+                guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+                    Self.note("couldn't unmute the mic in \(call.app)")
+                    return
+                }
+                let confirmed = Self.wait(for: .live, on: button, upTo: 0.6)
+                Self.note("unmuted the mic in \(call.app)\(confirmed ? "" : " (not shown yet)")")
                 return
             }
             guard ProcessInfo.processInfo.systemUptime < until else { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        Self.note("\(call.app) not unmuted (you unmuted yourself, or the mic button is gone)")
+        Self.note("\(call.app) not unmuted (you unmuted yourself, or the call ended)")
+    }
+
+    /// Polls the button until it shows `state` (true) or the time is up (false).
+    private static func wait(for target: CallMicButton.State, on button: AXUIElement, upTo seconds: TimeInterval) -> Bool {
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        repeat {
+            if state(button) == target { return true }
+            Thread.sleep(forTimeInterval: 0.03)
+        } while ProcessInfo.processInfo.systemUptime < until
+        return false
+    }
+
+    /// The window an element is in (nil when the app doesn't say).
+    private static func window(of element: AXUIElement) -> AXUIElement? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 
     private static let attrs = [kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute,
@@ -239,10 +274,10 @@ final class DictationMute {
     private static func state(_ v: [AnyObject]) -> CallMicButton.State? {
         let role = v[0] as? String ?? ""
         guard role == kAXButtonRole as String || role == kAXCheckBoxRole as String, (v[5] as? Bool) != false else { return nil }
-        let labels = (1...3).compactMap { v[$0] as? String }.filter { !$0.isEmpty }
+        let labels = (1...2).compactMap { v[$0] as? String }.filter { !$0.isEmpty }
         // A toggle labelled "Mute" that is switched on (aria-pressed) shows you muted.
         let toggled = role == kAXCheckBoxRole as String ? (v[4] as? NSNumber).map { $0.intValue != 0 } : nil
-        return CallMicButton.state(labels, toggledOn: toggled)
+        return CallMicButton.state(labels, help: (v[3] as? String).flatMap { $0.isEmpty ? nil : $0 }, toggledOn: toggled)
     }
 
     private static func state(_ button: AXUIElement) -> CallMicButton.State? {
