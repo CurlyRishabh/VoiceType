@@ -941,6 +941,15 @@ struct SettingsPane: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
+            // The same setting as in Dictation, shown here too when Dictation hides it (English dictation).
+            if meetingLanguage != "en" && !(language != "en" && !translate) {
+                LabeledContent("Hindi is written in") {
+                    Picker("Hindi is written in", selection: $script) {
+                        Text("Latin").tag("latin"); Text("देवनागरी").tag("devanagari")
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+            }
             Toggle(isOn: $meetingEchoFilter) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remove echo when not using headphones")

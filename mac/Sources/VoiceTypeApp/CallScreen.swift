@@ -31,6 +31,10 @@ final class CallScreenWatcher {
     private var enabled: [pid_t: Bool] = [:]
     /// Windows where speaking labels were found: read first next time.
     private var hotWindows: [pid_t: String] = [:]
+    /// The app's windows on other Spaces (the call in its own Space while you work full screen),
+    /// looked up again every `offSpaceEvery` seconds.
+    private var offSpace: [pid_t: (at: TimeInterval, windows: [AXUIElement])] = [:]
+    static let offSpaceEvery: TimeInterval = 10
     /// The call apps (CallApps names) seen using the mic since the meeting started: only these are read.
     private var inCall = Set<String>()
     private var ticks = 0, polls = 0, hits = 0, quiet = 0
@@ -103,7 +107,12 @@ final class CallScreenWatcher {
             if was != true { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
             enabled[pid] = was == false
         }
-        let windows = (Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        var windows = CallWindows.listed(app)
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = offSpace[pid], now - cached.at < Self.offSpaceEvery {} else {
+            offSpace[pid] = (now, CallWindows.otherSpaces(pid: pid, budget: 0.1))
+        }
+        for w in offSpace[pid]?.windows ?? [] where !windows.contains(where: { CFEqual($0, w) }) { windows.append(w) }
         // Call windows first: the one that had names last time, then any titled like a call.
         let hot = hotWindows[pid]?.lowercased()
         let ranked = windows.map { w -> (window: AXUIElement, title: String, rank: Int) in
@@ -125,7 +134,7 @@ final class CallScreenWatcher {
 
     private static func rank(_ title: String, hot: String?) -> Int {
         if let hot, title == hot { return 3 }
-        if title.contains("huddle") || title.contains("meeting") || title.contains("call") { return 2 }
+        if CallWindows.isCallTitle(title) { return 2 }
         return 0
     }
 

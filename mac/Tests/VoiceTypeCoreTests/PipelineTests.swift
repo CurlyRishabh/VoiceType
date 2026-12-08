@@ -255,6 +255,10 @@ struct AudioLogicTests {
         #expect(p.count <= WhisperPrompt.maxCharacters)
         #expect(WhisperPrompt.meeting([], hinglish: true) == WhisperPrompt.hinglish)
         #expect(WhisperPrompt.isEcho("Tu screen share kar de, main check karta hoon.", prompt: p))
+        // Short everyday lines of the style said for real are not the prompt read back (they would be
+        // decoded again without it, and so translated).
+        #expect(!WhisperPrompt.isEcho("Theek hai, phir call karte hain.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Main check karta hoon.", prompt: p))
         #expect(!WhisperPrompt.isEcho("Haan bhai.", prompt: p))
         #expect(!WhisperPrompt.isEcho("Haan bhai, ChargeBee ka invoice check kar le.", prompt: p))
         #expect(WhisperPrompt.isEcho("ChargeBee, Rishabh.", prompt: p))
@@ -354,5 +358,29 @@ struct DictationPartsTests {
         #expect(p.decoded("he said \"done.\" Version 2.5 is") == "Aur he said \"done.\"")
         #expect(p.finish("out.") == "Version 2.5 is out.")
         #expect(p.finish("") == "")
+    }
+
+    @Test func abbreviationsAndInitialsDoNotEndASentence() {
+        var p = DictationParts()
+        #expect(p.decoded("I met Dr. Smith and J. Doe") == nil)
+        #expect(p.decoded("yesterday, e.g. at lunch. Then") == "I met Dr. Smith and J. Doe yesterday, e.g. at lunch.")
+    }
+
+    @Test func aPartNeverReachesPastWhatWasRecorded() {
+        // The VAD cut 8 s of speech with 1,000 samples recorded after it: the part ends there, and the
+        // next part starts there, so no audio falls between them.
+        var p = DictationParts()
+        let r = p.segmentFinished(Segment(start: 0, length: 128_000), recorded: 129_000)
+        #expect(r?.range == 0..<129_000)
+        #expect(p.decodedUpTo == 129_000)
+    }
+
+    @Test func aBreakSaidAtThePartStartIsKept() {
+        #expect(DictationParts.leadingBreak("New paragraph. Second one.") == "\n\n")
+        #expect(DictationParts.leadingBreak(", next line then") == "\n")
+        #expect(DictationParts.leadingBreak("A new paragraph") == nil)
+        let first = CleanupResult(raw: "a", stage1: "First.", text: "First.", polished: false)
+        let second = CleanupResult(raw: "b", stage1: "Second.", text: "Second.", polished: false).after("\n\n")
+        #expect(CleanupResult.joined([first, second], separator: " ").text == "First.\n\nSecond.")
     }
 }

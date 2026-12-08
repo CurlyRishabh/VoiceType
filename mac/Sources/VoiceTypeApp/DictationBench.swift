@@ -138,7 +138,7 @@ enum DictationBench {
             fed = end
             for seg in v.drain() {
                 segsSeen.append(seg)
-                lock.lock(); let part = split.segmentFinished(seg); lock.unlock()
+                lock.lock(); let part = split.segmentFinished(seg, recorded: fed); lock.unlock()
                 guard let part else { continue }
                 let piece = Array(samples[part.range.clamped(to: 0..<fed)])
                 let speechMs = part.segments.reduce(0) { $0 + $1.length } * 1000 / sampleRate
@@ -146,7 +146,10 @@ enum DictationBench {
                 decodeQ.async {
                     let raw = decode(piece, part.segments, speechMs, nil)
                     lock.lock()
-                    if let text = split.decoded(raw) { tasks.append(Task.detached { await pipeline.process(text, settings) }) }
+                    if let text = split.decoded(raw) {
+                        let lineBreak = tasks.isEmpty ? nil : DictationParts.leadingBreak(text)
+                        tasks.append(Task.detached { await pipeline.process(text, settings).after(lineBreak) })
+                    }
                     lock.unlock()
                 }
             }
@@ -163,7 +166,10 @@ enum DictationBench {
             let raw = restSegs.isEmpty ? "" : decode(Array(samples[from...]), restSegs, speechMs, nil)
             tailDecode = restSegs.isEmpty ? 0 : lastDecode
             let rest = split.finish(raw)
-            if !rest.isEmpty { tasks.append(Task.detached { await pipeline.process(rest, settings) }) }
+            if !rest.isEmpty {
+                let lineBreak = tasks.isEmpty ? nil : DictationParts.leadingBreak(rest)
+                tasks.append(Task.detached { await pipeline.process(rest, settings).after(lineBreak) })
+            }
         }
         let p0 = Date()
         let sem = DispatchSemaphore(value: 0)

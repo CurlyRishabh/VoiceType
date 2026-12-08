@@ -298,7 +298,8 @@ public enum WhisperPrompt {
         if let r = prompt.range(of: hinglish) {
             // Read back from the Hinglish style (a few of its words in a row), or from the glossary.
             let said = normalize(text)
-            if said.split(separator: " ").count >= 4, normalize(hinglish).contains(said) { return true }
+            // 7+ words: shorter lines of the style ("theek hai, phir call karte hain") are also said for real.
+            if said.split(separator: " ").count >= 7, normalize(hinglish).contains(said) { return true }
             prompt.removeSubrange(r)
         }
         let terms = prompt.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty }
@@ -357,12 +358,13 @@ public struct DictationParts: Sendable {
     public init() {}
 
     /// A finished VAD segment. Returns the audio to decode now, with its speech segments (relative to
-    /// the range), if enough is waiting. The VAD finishes a segment only after 0.5 s of silence, so the
-    /// padding after it has already been recorded.
-    public mutating func segmentFinished(_ seg: Segment) -> (range: Range<Int>, segments: [Segment])? {
+    /// the range), if enough is waiting. `recorded`: samples captured so far. The part takes the padding
+    /// after the segment only as far as it was recorded: the VAD cuts long speech (8 s) with almost no
+    /// silence after it, and audio past `recorded` would be in neither part.
+    public mutating func segmentFinished(_ seg: Segment, recorded: Int = .max) -> (range: Range<Int>, segments: [Segment])? {
         segments.append(seg)
         guard seg.end - decodedUpTo >= minSamples else { return nil }
-        let r = decodedUpTo..<(seg.end + AudioChunker.pad)
+        let r = decodedUpTo..<max(seg.end, min(seg.end + AudioChunker.pad, recorded))
         decodedUpTo = r.upperBound
         return (r, Self.relative(segments, to: r))
     }
@@ -393,12 +395,27 @@ public struct DictationParts: Sendable {
 
     static let enders: Set<Character> = [".", "?", "!", "।", "…"]
     static let closers: Set<Character> = ["\"", "'", "”", "’", ")"]
+    /// A full stop after these is not a sentence end ("Dr. Smith", "e.g. a cache", "J. Doe").
+    static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "prof", "st", "jr", "sr", "vs", "etc", "e.g", "i.e", "no", "approx"]
+
+    /// A part that starts with "new paragraph" or "new line": the break the clean-up would drop at the
+    /// start of a text, to put back between this part and the one before.
+    public static func leadingBreak(_ text: String) -> String? {
+        let t = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        if ["new paragraph", "next paragraph", "naya paragraph", "nayaa paragraph", "नया पैराग्राफ"].contains(where: t.hasPrefix) { return "\n\n" }
+        if ["new line", "newline", "next line", "nayi line", "nai line", "nyi line", "नई लाइन"].contains(where: t.hasPrefix) { return "\n" }
+        return nil
+    }
 
     /// Just after the last sentence end (with any closing quote) that a space or the end follows.
     static func lastSentenceEnd(_ s: String) -> String.Index? {
         var i = s.endIndex
         while i > s.startIndex {
             let j = s.index(before: i)
+            if s[j] == ".", isAbbreviation(before: j, in: s) {
+                i = j
+                continue
+            }
             if enders.contains(s[j]) {
                 var end = i
                 while end < s.endIndex, closers.contains(s[end]) { end = s.index(after: end) }
@@ -407,5 +424,12 @@ public struct DictationParts: Sendable {
             i = j
         }
         return nil
+    }
+
+    /// The word before the full stop at `dot` is an abbreviation or a single letter (an initial).
+    static func isAbbreviation(before dot: String.Index, in s: String) -> Bool {
+        let start = s[..<dot].lastIndex(where: { $0 == " " || $0 == "\n" }).map(s.index(after:)) ?? s.startIndex
+        let word = s[start..<dot].lowercased()
+        return (word.count == 1 && word.first?.isLetter == true) || abbreviations.contains(word)
     }
 }

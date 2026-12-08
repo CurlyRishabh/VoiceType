@@ -197,9 +197,9 @@ final class Dictation {
         mute.end()
     }
 
-    /// At quit: everything back on before the app exits.
+    /// At quit: everything back on before the app exits, also a call unmute still queued from the
+    /// last dictation.
     func unmuteAndWait() {
-        guard muted else { return }
         muted = false
         mute.end(wait: true)
     }
@@ -307,7 +307,7 @@ final class Dictation {
     /// Transcribes and cleans up completed sentences while the user keeps talking. Measured on 40 real
     /// dictations (3-83 s, played back in real time): see the PR.
     private func segmentFinished(_ seg: Segment) {
-        guard let rec = recorder, let part = split.segmentFinished(seg) else { return }
+        guard let rec = recorder, let part = split.segmentFinished(seg, recorded: rec.recordedCount) else { return }
         let samples = rec.snapshot(part.range)
         let chunks = plan(samples, part.segments)
         guard !chunks.isEmpty else { return }
@@ -332,7 +332,8 @@ final class Dictation {
         let settings = AppSettings.cleanup(startsSentence: first ? target.startsSentence : true, endsSentence: last ? target.endsSentence : true,
                                            polishAvailable: polisher.isReady, style: target.style.polishStyle)
         let pipeline = self.pipeline
-        return Task { await pipeline.process(raw, settings) }
+        let lineBreak = first ? nil : DictationParts.leadingBreak(raw)
+        return Task { await pipeline.process(raw, settings).after(lineBreak) }
     }
 
     /// Waits for every part's clean-up (only the last is usually left), then types them as one text.

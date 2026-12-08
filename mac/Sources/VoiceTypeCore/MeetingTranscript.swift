@@ -355,10 +355,21 @@ public struct MeetingCleanup: Sendable {
             return !(0x00C0...0x024F).contains(v) && !(0x1E00...0x1EFF).contains(v) && !(0x0900...0x097F).contains(v)
         }
         guard text.unicodeScalars.contains(where: stray) else { return text }
-        return text.split(separator: " ", omittingEmptySubsequences: false).map { word -> String in
-            guard word.unicodeScalars.contains(where: stray) else { return String(word) }
-            let latin = String(word).applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? String(word)
-            return String(String.UnicodeScalarView(latin.unicodeScalars.filter { !stray($0) }))
-        }.joined(separator: " ")
+        // Word by word (any space or line break ends one), so "José" next to a stray word keeps its accent.
+        var out = "", word = ""
+        func flush() {
+            if word.unicodeScalars.contains(where: stray) {
+                let latin = word.applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? word
+                out += String(String.UnicodeScalarView(latin.unicodeScalars.filter { !stray($0) }))
+            } else {
+                out += word
+            }
+            word = ""
+        }
+        for c in text {
+            if c.isWhitespace { flush(); out.append(c) } else { word.append(c) }
+        }
+        flush()
+        return out
     }
 }

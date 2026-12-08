@@ -134,12 +134,27 @@ public struct CleanupResult: Sendable, Equatable {
     public var polishMillis: Int = 0
     public var fallbackReason: String? = nil
 
+    /// The same result after a line break: a part that began with "new paragraph" (the clean-up drops
+    /// a break at the start of a text).
+    public func after(_ lineBreak: String?) -> CleanupResult {
+        guard let lineBreak, !text.isEmpty else { return self }
+        var r = CleanupResult(raw: raw, stage1: lineBreak + stage1, text: lineBreak + text, polished: polished)
+        r.polishMillis = polishMillis
+        r.fallbackReason = fallbackReason
+        return r
+    }
+
     /// A long dictation cleaned up part by part (each part while you were still speaking), as one
     /// result. `polishMillis` is the last part's: the polish you waited for after you stopped.
     public static func joined(_ parts: [CleanupResult], separator: String) -> CleanupResult {
         let kept = parts.filter { !$0.text.isEmpty }
         guard kept.count > 1 else { return kept.first ?? CleanupResult(raw: "", stage1: "", text: "", polished: false) }
-        let text: (KeyPath<CleanupResult, String>) -> String = { k in kept.map { $0[keyPath: k] }.joined(separator: separator) }
+        // A part that starts with a line break ("new paragraph" said at its start) needs no separator.
+        let text: (KeyPath<CleanupResult, String>) -> String = { k in
+            kept.map { $0[keyPath: k] }.reduce("") { all, next in
+                all.isEmpty ? next : all + (next.hasPrefix("\n") ? "" : separator) + next
+            }
+        }
         let reasons = Array(Set(kept.compactMap(\.fallbackReason))).sorted()
         return CleanupResult(raw: text(\.raw), stage1: text(\.stage1), text: text(\.text), polished: kept.contains { $0.polished },
                              polishMillis: kept.last?.polishMillis ?? 0, fallbackReason: reasons.isEmpty ? nil : reasons.joined(separator: "; "))

@@ -13,18 +13,29 @@ public enum CallMicButton {
     }
 
     /// The button's state, from its labels (description, title, help); nil when it isn't the mic button.
-    public static func state(_ labels: [String]) -> State? {
-        for label in labels { if let s = state(of: label) { return s } }
+    /// `toggledOn`: a toggle button's value. One labelled "Mute" that is on shows you muted.
+    public static func state(_ labels: [String], toggledOn: Bool? = nil) -> State? {
+        for label in labels {
+            guard let s = state(of: label) else { continue }
+            return s == .live && toggledOn == true ? .muted : s
+        }
         return nil
     }
+
+    private static let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "cmd", "ctrl", "control", "shift", "alt", "option", "space"]
 
     private static let verbs: [(String, State)] = [("unmute", .muted), ("mute", .live), ("turn on", .muted), ("turn off", .live)]
     private static let objects: Set<String> = ["", "mic", "microphone", "audio", "my audio", "my mic", "my microphone", "yourself"]
 
     static func state(of label: String) -> State? {
         var l = label.lowercased()
-        // Shortcut hints: "Mute mic (⌘+Shift+M)", "Mute, ⌘⇧Space", "Unmute – Ctrl+Shift+Space".
-        if let cut = l.firstIndex(where: { "(,–—".contains($0) }) { l = String(l[..<cut]) }
+        // Shortcut hints: "Mute mic (⌘+Shift+M)", "Mute, ⌘⇧Space", "Unmute – Ctrl+Shift+Space", "Mute - Cmd+D".
+        // Only those are cut: "Mute (all)" or "Mute, Priya" stay whole, so they never match.
+        for delimiter in [" (", ",", " –", " —", " - "] {
+            guard let r = l.range(of: delimiter) else { continue }
+            if shortcutHints.contains(where: l[r.upperBound...].contains) { l = String(l[..<r.lowerBound]) }
+            break
+        }
         l = l.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
         for (verb, state) in verbs where l.hasPrefix(verb) {
             let rest = l.dropFirst(verb.count)

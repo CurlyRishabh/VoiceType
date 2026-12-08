@@ -105,7 +105,7 @@ enum AppSettings {
 
     /// The engine for meetings: Whisper (whisper.cpp when imported) in the meeting language. Never
     /// "Translate to English": a meeting is transcribed as spoken. Only Moonshine imported: English
-    /// meetings with chunk-level times. nil when no model can do it.
+    /// meetings with chunk-level times (also for "English + Hindi", the default). nil when no model can do it.
     /// `language`: "en", "hi" or "auto"; nil = the meeting language setting.
     static func meetingSpec(_ models: ModelStore, language: String? = nil) -> EngineSpec? {
         let language = language ?? meetingLanguage
@@ -115,7 +115,7 @@ enum AppSettings {
             let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
             return meetingHinglish(language) && cpp ? EngineSpec(kind: .hindiEnglish, language: "en") : spec
         }
-        if language == "en", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
+        if language != "hi", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
         return nil
     }
 

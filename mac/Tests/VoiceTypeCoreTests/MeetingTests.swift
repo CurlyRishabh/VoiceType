@@ -13,6 +13,7 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(MeetingCleanup.foldStrayLetters("Uđkkar, ڈaq kar") == "Udkkar, daq kar")
         #expect(MeetingCleanup.foldStrayLetters("José said kal tak") == "José said kal tak")
         #expect(MeetingCleanup.foldStrayLetters("plain text, 9 emails") == "plain text, 9 emails")
+        #expect(MeetingCleanup.foldStrayLetters("José\nڈaq“ok”") == "José\ndaq\"ok\"")
         #expect(MeetingCleanup(script: .latin).clean("acknowledge uđthana hai", previous: nil) == "Acknowledge udthana hai")
     }
 }

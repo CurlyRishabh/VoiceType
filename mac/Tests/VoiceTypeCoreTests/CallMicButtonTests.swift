@@ -12,11 +12,18 @@ struct CallMicButtonTests {
         #expect(CallMicButton.state(["Turn off microphone (⌘ + d)"]) == .live)
         #expect(CallMicButton.state(["Turn on microphone"]) == .muted)
         #expect(CallMicButton.state(["", "Mic", "Mute mic"]) == .live)
+        #expect(CallMicButton.state(["Mute - Cmd+Shift+A"]) == .live)
+        #expect(CallMicButton.state(["Unmute – Ctrl+Shift+Space"]) == .muted)
+        // A toggle that stays "Mute" and is switched on: you are muted.
+        #expect(CallMicButton.state(["Mute"], toggledOn: true) == .muted)
+        #expect(CallMicButton.state(["Mute"], toggledOn: false) == .live)
     }
 
     @Test func leavesOtherButtonsAlone() {
         for label in ["Mute all", "Mute notifications", "Mute Priya", "Mute channel", "Muted", "Mutes the mic",
-                      "Turn off", "Turn off camera", "Turn on captions", "Mic", "Microphone settings", "Unmute video", ""] {
+                      "Turn off", "Turn off camera", "Turn on captions", "Mic", "Microphone settings", "Unmute video", "",
+                      "Mute (all)", "Mute, Priya", "Mute, #general", "Mute (notifications)", "Mute – speaker", "Mute (muted)",
+                      "Mute, currently muted"] {
             #expect(CallMicButton.state([label]) == nil, "\(label)")
         }
     }
