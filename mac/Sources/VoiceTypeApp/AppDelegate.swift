@@ -92,16 +92,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         dictation.onState = { [weak self] s in self?.dictationState(s) }
         dictation.onLevel = { [weak self] in self?.flowBar.model.push($0) }
-        dictation.onMessage = { [weak self] m in self?.flowBar.notice(m, action: "Fix", onAction: { self?.showOnboarding() }) }
+        dictation.onMessage = { [weak self] m in self?.directNotice(m, action: "Fix", onAction: { self?.showOnboarding() }) }
         dictation.onEndedByItself = { [weak self] in self?.gesture.reset(); self?.stopTimers() }
         dictation.onBusy = { [weak self] in
             // Taps while the last dictation is still being typed used to vanish silently.
-            self?.flowBar.notice("Still typing the last dictation", seconds: 1.5) {
+            self?.directNotice("Still typing the last dictation", seconds: 1.5) {
                 self?.dictation.state == .idle ? .idle : .typing
             }
         }
         dictation.onNotice = { [weak self] m in
-            self?.flowBar.notice(m, seconds: 4) {
+            self?.directNotice(m, seconds: 4) {
                 guard let d = self?.dictation else { return .idle }
                 if d.isRecording { return d.handsFree ? .handsFree : .listening }
                 return d.state == .idle ? .idle : .typing
@@ -339,9 +339,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Notices with an action (meetings, calls, Dictionary) take turns: they wait while a dictation
     /// is using the flow bar or another one is showing, so a call prompt is never replaced.
     private func meetingNotice(_ n: MeetingController.Notice) {
-        if shownNotice?.notice.text == n.text || noticeQueue.contains(where: { $0.notice.text == n.text }) { return }
+        if n.dismiss != nil,
+           shownNotice?.notice.text == n.text || noticeQueue.contains(where: { $0.notice.text == n.text }) { return }
         noticeQueue.append(QueuedNotice(notice: n))
         showNextNotice()
+    }
+
+    /// Shows a short dictation or setup notice directly on the flow bar, saving any active dismissible
+    /// prompt first and resuming the notice queue when this notice hides.
+    private func directNotice(_ text: String, action: String? = nil, onAction: (() -> Void)? = nil,
+                              seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
+        yieldShownNotice(onlyDismissible: false)
+        if let onAction {
+            flowBar.model.onNoticeAction = { [weak self] in
+                onAction()
+                self?.flowBar.set(.idle)
+                self?.showNextNotice()
+            }
+        }
+        flowBar.notice(text, action: onAction == nil ? nil : action, seconds: seconds) { [weak self] in
+            let next = then()
+            if next == .idle {
+                DispatchQueue.main.async { self?.showNextNotice() }
+            }
+            return next
+        }
     }
 
     /// Saves an unanswered dismissible prompt (at most once) when dictation or a call card needs the bar.
@@ -677,7 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         case .copiedOnly:
             // No Accessibility (a fresh or re-signed build loses it): say why it didn't paste.
-            flowBar.notice("Copied, not pasted: allow Accessibility", action: "Fix") { [weak self] in self?.showOnboarding(at: .typing) }
+            directNotice("Copied, not pasted: allow Accessibility", action: "Fix", onAction: { [weak self] in self?.showOnboarding(at: .typing) })
         }
     }
 
@@ -1021,13 +1043,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self.dictation.warmUp()
             }
         }
-    }
-}
-
-extension FlowBar {
-    /// Notice with an action button.
-    func notice(_ text: String, action: String, onAction: @escaping () -> Void) {
-        model.onNoticeAction = onAction
-        notice(text, action: action)
     }
 }

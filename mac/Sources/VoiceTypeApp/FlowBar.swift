@@ -84,6 +84,7 @@ final class FlowBar {
     let model = FlowModel()
     private let panel: FlowPanel
     private var noticeHide: DispatchWorkItem?
+    private var noticeHoverUntil = Date.distantPast
     private var noticeThen: () -> FlowModel.Phase = { .idle }
 
     init() {
@@ -125,7 +126,8 @@ final class FlowBar {
         layout()
     }
 
-    /// `then`: what to show when the notice goes away (decided at that moment). Hovering keeps it up.
+    /// `then`: what to show when the notice goes away (decided at that moment). Hovering keeps it up
+    /// for at most 30 s so a parked cursor can't hold the bar indefinitely.
     func notice(_ text: String, action: String? = nil, dismissible: Bool = false, dismissHelp: String = "Dismiss",
                 seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
         noticeHide?.cancel()
@@ -134,6 +136,7 @@ final class FlowBar {
         model.noticeDismissible = dismissible
         model.noticeDismissHelp = dismissHelp
         noticeThen = then
+        noticeHoverUntil = Date().addingTimeInterval(seconds + 30)
         set(.notice)
         scheduleNoticeHide(after: seconds)
     }
@@ -142,8 +145,8 @@ final class FlowBar {
         noticeHide?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.model.phase == .notice else { return }
-            // Keep the pill up while the pointer is over it (doesn't rely on SwiftUI's onHover).
-            if self.panel.frame.contains(NSEvent.mouseLocation) {
+            // Keep the pill up while the pointer is over it (doesn't rely on SwiftUI's onHover), up to the cap.
+            if self.panel.frame.contains(NSEvent.mouseLocation), Date() < self.noticeHoverUntil {
                 self.scheduleNoticeHide(after: 1.5)
                 return
             }

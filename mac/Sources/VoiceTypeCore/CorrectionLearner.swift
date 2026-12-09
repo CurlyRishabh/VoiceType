@@ -59,10 +59,10 @@ public enum CorrectionLearner {
             guard from != to, to.contains(where: \.isLetter) else { continue }
             let f = from.lowercased(), t = to.lowercased()
             if known.entries.contains(where: { $0.from.lowercased() == f && $0.to == to }) { continue }
-            if similar(from, to), isRespelling(old, new, isWord: isWord) {
-                auto.append(.init(from, to))
-            } else if let reversed = known.entries.first(where: { $0.to.lowercased() == f && $0.from.lowercased() == t }) {
+            if let reversed = known.entries.first(where: { $0.to.lowercased() == f && $0.from.lowercased() == t }) {
                 remove.append(reversed)
+            } else if similar(from, to), isRespelling(old, new, isWord: isWord) {
+                auto.append(.init(from, to))
             } else if let entry = suggestedEntry(old, new, known: known, isWord: isWord) {
                 ask.append(entry)
             }
@@ -197,18 +197,18 @@ public enum CorrectionLearner {
             ["begin", "began", "begun"], ["bind", "bound"], ["bite", "bit", "bitten"],
             ["bleed", "bled"], ["blow", "blew", "blown"], ["break", "broke", "broken"],
             ["bring", "brought"], ["build", "built"], ["choose", "chose", "chosen"],
-            ["cling", "clung"], ["come", "came"], ["become", "became"],
+            ["cling", "clung"], ["come", "came"], ["become", "became"], ["overcome", "overcame"],
             ["dig", "dug"], ["draw", "drew", "drawn"], ["drink", "drank", "drunk"],
             ["drive", "drove", "driven"], ["eat", "ate", "eaten"], ["fall", "fell", "fallen"],
-            ["feed", "fed"], ["feel", "felt"], ["find", "found"], ["fly", "flew", "flown"],
-            ["forget", "forgot", "forgotten"], ["freeze", "froze", "frozen"],
+            ["feed", "fed"], ["feel", "felt"], ["fight", "fought"], ["find", "found"], ["fly", "flew", "flown"],
+            ["forget", "forgot", "forgotten"], ["forgive", "forgave", "forgiven"], ["freeze", "froze", "frozen"],
             ["get", "got", "gotten"], ["give", "gave", "given"], ["grind", "ground"],
             ["grow", "grew", "grown"], ["hang", "hung"], ["hear", "heard"],
             ["hide", "hid", "hidden"], ["hold", "held"], ["keep", "kept"],
             ["know", "knew", "known"], ["lead", "led"], ["leave", "left"],
             ["lend", "lent"], ["lose", "lost"], ["make", "made"], ["mean", "meant"],
             ["meet", "met"], ["pay", "paid"], ["ride", "rode", "ridden"],
-            ["ring", "rang", "rung"], ["rise", "rose", "risen"], ["run", "ran"],
+            ["ring", "rang", "rung"], ["rise", "rose", "risen"], ["arise", "arose", "arisen"], ["run", "ran"],
             ["say", "said"], ["see", "saw", "seen"], ["sell", "sold"], ["send", "sent"],
             ["shake", "shook", "shaken"], ["shine", "shone"], ["shoot", "shot"],
             ["show", "showed", "shown"], ["sing", "sang", "sung"], ["sink", "sank", "sunk"],
@@ -219,8 +219,8 @@ public enum CorrectionLearner {
             ["swing", "swung"], ["take", "took", "taken"], ["tear", "tore", "torn"],
             ["tell", "told"], ["throw", "threw", "thrown"], ["wake", "woke", "woken"],
             ["wear", "wore", "worn"], ["win", "won"], ["wind", "wound"],
-            ["write", "wrote", "written"],
-            ["man", "men"], ["woman", "women"], ["foot", "feet"], ["tooth", "teeth"],
+            ["write", "wrote", "written"], ["rewrite", "rewrote", "rewritten"],
+            ["man", "men"], ["woman", "women"], ["foot", "feet"], ["tooth", "teeth"], ["mouse", "mice"],
         ]
         var map: [String: Int] = [:]
         for (idx, group) in groups.enumerated() {
@@ -232,6 +232,14 @@ public enum CorrectionLearner {
     private static func isIrregularInflection(_ a: String, _ b: String) -> Bool {
         guard let ga = irregularGroups[a], let gb = irregularGroups[b] else { return false }
         return ga == gb
+    }
+
+    private static func isOrdinaryWordEdit(_ a: String, _ b: String) -> Bool {
+        let fa = a.lowercased().replacingOccurrences(of: "’", with: "'")
+        let fb = b.lowercased().replacingOccurrences(of: "’", with: "'")
+        if fa == fb { return true }
+        if isGrammaticalInflection(fa, fb) || sharesStem(fa, fb) || isIrregularInflection(fa, fb) { return true }
+        return functionWords.contains(fa) && functionWords.contains(fb)
     }
 
     /// A fix that wasn't auto-learned (an ordinary word replaced by a sound-alike word or proper
@@ -256,13 +264,17 @@ public enum CorrectionLearner {
         let (short, long) = f.count <= t.count ? (f, t) : (t, f)
         if long.count - short.count >= 3, long.hasPrefix(short) || long.hasSuffix(short) { return nil }
         if f.count > t.count, f.hasPrefix(t) { return nil }
+        // Single-word or multi-word runs where every changed word is case-only, grammar, or a function word.
+        if old.count == new.count, zip(old, new).allSatisfy(isOrdinaryWordEdit) { return nil }
         if isGrammaticalInflection(fn, tn) || sharesStem(fn, tn) || isIrregularInflection(fn, tn) { return nil }
         if functionWords.contains(fn) && functionWords.contains(tn) { return nil }
         // Swapping two ordinary lowercase words ("cat" → "car", "now" → "not") is usually editing,
-        // so require a sound-alike match; proper nouns ("slag" → "Slack", "clod" → "Claude",
+        // so require a sound-alike match (and never rewrite a function word into another ordinary word
+        // like "for" → "four" or "form" → "from"); proper nouns ("slag" → "Slack", "clod" → "Claude",
         // "sales force" → "Salesforce") may also match by edit distance or joined spelling.
         let addedCapital = !from.contains(where: \.isUppercase) && to.contains(where: \.isUppercase)
         if oldReal && newReal && !addedCapital {
+            if functionWords.contains(fn) || functionWords.contains(tn) { return nil }
             guard soundsAlike(from, to) else { return nil }
         } else {
             guard sameLetters || similar(from, to) || soundsAlike(from, to) else { return nil }

@@ -194,7 +194,10 @@ import Testing
                                            "may", "be", "maybe", "am", "us", "good", "great", "call", "email", "lean", "leans",
                                            "worked", "fixed", "know", "known", "take", "taken", "you", "your", "can", "can't",
                                            "now", "not", "cat", "car", "users", "user's", "write", "wrote", "begin", "begun",
-                                           "drink", "drank", "forget", "forgot", "tries", "tried", "using", "used", "man", "men"])
+                                           "drink", "drank", "forget", "forgot", "tries", "tried", "using", "used", "man", "men",
+                                           "ship", "shipped", "user", "for", "four", "hear", "here", "form", "from", "bit", "but",
+                                           "forgive", "forgave", "fight", "fought", "rewrite", "rewrote", "arise", "arose",
+                                           "overcome", "overcame", "mouse", "mice"])
         for (a, b) in [
             ("Put it then.", "Put it there."),
             ("Check there work.", "Check their work."),
@@ -204,6 +207,9 @@ import Testing
             ("Please fix the bug.", "Please fixes the bug."),
             ("I walk there.", "I walked there."),
             ("It works today.", "It worked today."),
+            ("It works the build passed.", "It worked. The build passed."),
+            ("We ship then we test.", "We shipped. Then we test."),
+            ("Check there users today.", "Check their user today."),
             ("He fixes bugs.", "He fixed bugs."),
             ("Tell the users.", "Tell the user's."),
             ("She tries hard.", "She tried hard."),
@@ -212,9 +218,14 @@ import Testing
             ("I send the report.", "I sent the report."),
             ("We build it today.", "We built it today."),
             ("I write notes.", "I wrote notes."),
+            ("I rewrite code.", "I rewrote code."),
             ("We begin now.", "We begun now."),
             ("I drink tea.", "I drank tea."),
             ("I forget that.", "I forgot that."),
+            ("Please forgive me.", "Please forgave me."),
+            ("They fight bugs.", "They fought bugs."),
+            ("Issues arise fast.", "Issues arose fast."),
+            ("We overcome it.", "We overcame it."),
             ("You know this.", "You known this."),
             ("Please take it.", "Please taken it."),
             ("Tell you now.", "Tell your now."),
@@ -222,6 +233,11 @@ import Testing
             ("Do it now.", "Do it not."),
             ("Check the cat.", "Check the car."),
             ("Ask the man.", "Ask the men."),
+            ("Move the mouse.", "Move the mice."),
+            ("Wait for it.", "Wait four it."),
+            ("Can you hear?", "Can you here?"),
+            ("Fill the form.", "Fill the from."),
+            ("Just a bit.", "Just a but."),
             ("Send the report tomorrow.", "Send the invoice tomorrow."),
             ("It works good.", "It works great."),
             ("It may be fine.", "It maybe fine."),
@@ -247,6 +263,11 @@ import Testing
         // Already known entry is also skipped.
         let r2 = analyze("lean integration", "liens integration", vocab: vocab, known: known)
         #expect(r2.auto.isEmpty && r2.ask.isEmpty && r2.remove.isEmpty)
+        // Reverting a confirmed multi-word entry ("see my" → "Seema") offers Remove instead of auto-adding "see my".
+        let vocab2 = Self.vocabulary.union(["see", "my", "ask"])
+        let known2 = PersonalDictionary([.init("see my", "Seema")])
+        let r3 = analyze("ask Seema today", "ask see my today", vocab: vocab2, known: known2)
+        #expect(r3.auto.isEmpty && r3.ask.isEmpty && r3.remove == ["see my→Seema"])
     }
 
     @Test func autoAndPromptCanCoexistInOneEdit() {
