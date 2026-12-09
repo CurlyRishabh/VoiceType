@@ -45,6 +45,7 @@ INCLUDED: SPEAKER MODELS (for telling the other people on a call apart)
                             MIT            Copyright (c) 2022 CNRS
   3D-Speaker CAM++ English (VoxCeleb), ONNX export by sherpa-onnx
                             Apache-2.0     Copyright (c) Alibaba Speech Lab (3D-Speaker)
+    Modified by VoiceType: weights stored as float16 (scripts/fp16-weights.swift).
 
 AI polish uses Apple's on-device foundation model through the FoundationModels
 framework that is part of macOS; it is not distributed with VoiceType.
