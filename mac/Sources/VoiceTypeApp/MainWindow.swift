@@ -756,7 +756,7 @@ struct SettingsPane: View {
                 Toggle(isOn: $learnCorrections) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Learn from my corrections")
-                        Text("When you fix how a dictated word is spelled (a name, a product), it is added to the Dictionary. Shown with Undo.")
+                        Text("When you fix a name or product, it is added to the Dictionary with Undo. Replacing a real word asks before adding.")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }

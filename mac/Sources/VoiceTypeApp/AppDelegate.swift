@@ -344,12 +344,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let n = noticeQueue.removeFirst()
         shownNotice = (n.text, n.valid)
         let run = n.run
+        let dismiss = n.dismiss
         flowBar.model.onNoticeAction = { [weak self] in
+            self?.shownNotice = nil
             run?()
             self?.flowBar.set(.idle) // done with it (back to the meeting pill, if any)
             self?.showNextNotice()
         }
-        flowBar.notice(n.text, action: n.run == nil ? nil : n.action, seconds: n.seconds) { [weak self] in
+        flowBar.model.onNoticeDismiss = { [weak self] in
+            self?.shownNotice = nil
+            dismiss?()
+            self?.flowBar.set(.idle)
+            self?.showNextNotice()
+        }
+        flowBar.notice(n.text, action: n.run == nil ? nil : n.action, dismissible: n.dismiss != nil, seconds: n.seconds) { [weak self] in
+            self?.shownNotice = nil
             DispatchQueue.main.async { self?.showNextNotice() }
             return .idle
         }
@@ -393,32 +402,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: learning from corrections
 
-    private func learned(_ found: [PersonalDictionary.Entry]) {
-        let entries = found.filter { !AppSettings.isUnlearned($0) }
-        guard !entries.isEmpty else { return Diagnostics.log("learned nothing: those fixes were undone before") }
-        let before = AppSettings.dictionary
-        let dict = entries.reduce(before) { $0.learning($1) }
-        AppSettings.dictionary = dict
-        Diagnostics.log("learned \(entries.count) dictionary entr\(entries.count == 1 ? "y" : "ies")")
-        let added = dict.entries.filter { !before.entries.contains($0) }
-        let names = entries.map { "“\($0.to)”" }.joined(separator: ", ")
-        let undo = { [weak self] in
-            // Back to exactly what it was, unless the Dictionary was edited since (then only this lesson
-            // is taken back). Either way it isn't learned again.
-            if AppSettings.dictionary == dict {
-                AppSettings.dictionary = before
-            } else {
-                var d = AppSettings.dictionary
-                for x in added { d = d.minus(x.from) }
-                for x in before.entries where !dict.entries.contains(x) { d = d.plus(x) }
-                AppSettings.dictionary = d
+    private func learned(_ found: CorrectionLearner.Result) {
+        let entries = found.auto.filter { !AppSettings.isUnlearned($0) }
+        if !entries.isEmpty {
+            let before = AppSettings.dictionary
+            let dict = entries.reduce(before) { $0.learning($1) }
+            AppSettings.dictionary = dict
+            Diagnostics.log("learned \(entries.count) dictionary entr\(entries.count == 1 ? "y" : "ies")")
+            let added = dict.entries.filter { !before.entries.contains($0) }
+            let names = entries.map { "“\($0.to)”" }.joined(separator: ", ")
+            let undo = { [weak self] in
+                // Back to exactly what it was, unless the Dictionary was edited since (then only this lesson
+                // is taken back). Either way it isn't learned again.
+                if AppSettings.dictionary == dict {
+                    AppSettings.dictionary = before
+                } else {
+                    var d = AppSettings.dictionary
+                    for x in added { d = d.minus(x.from) }
+                    for x in before.entries where !dict.entries.contains(x) { d = d.plus(x) }
+                    AppSettings.dictionary = d
+                }
+                AppSettings.unlearn(entries + added)
+                self?.mainModel.entries = AppSettings.dictionary.entries
             }
-            AppSettings.unlearn(entries + added)
-            self?.mainModel.entries = AppSettings.dictionary.entries
+            mainModel.entries = dict.entries // the Dictionary tab shows it at once
+            // Through the meeting-notice path: it waits while a dictation has the flow bar.
+            meetingNotice(.init(text: "Added \(names) to Dictionary", action: "Undo", run: undo, seconds: 10))
+        } else if !found.auto.isEmpty {
+            Diagnostics.log("learned nothing: those fixes were undone before")
         }
-        mainModel.entries = dict.entries // the Dictionary tab shows it at once
-        // Through the meeting-notice path: it waits while a dictation has the flow bar.
-        meetingNotice(.init(text: "Added \(names) to Dictionary", action: "Undo", run: undo, seconds: 10))
+
+        // Option A: replacing a real word asks with one click instead of adding silently.
+        let prompts = found.ask.filter { !AppSettings.isUnlearned($0) }
+        for entry in prompts {
+            let add: () -> Void = { [weak self] in
+                let updated = AppSettings.dictionary.plus(entry)
+                AppSettings.dictionary = updated
+                self?.mainModel.entries = updated.entries
+                Diagnostics.log("learned 1 dictionary entry (confirmed)")
+            }
+            let dismiss: () -> Void = {
+                AppSettings.unlearn([entry])
+                Diagnostics.log("dismissed 1 dictionary suggestion")
+            }
+            let stillNeeded: () -> Bool = {
+                !AppSettings.isUnlearned(entry) && !AppSettings.dictionary.entries.contains {
+                    $0.from.lowercased() == entry.from.lowercased() && $0.to == entry.to
+                }
+            }
+            meetingNotice(.init(text: "Add “\(entry.from)” → “\(entry.to)” to Dictionary?",
+                                action: "Add", run: add, dismiss: dismiss, seconds: 12, valid: stillNeeded))
+        }
     }
 
     // MARK: calls in other apps

@@ -11,33 +11,57 @@ public enum CorrectionLearner {
     /// The edited dictation may grow or shrink by this many words and still be compared.
     public static let maxDrift = 4
 
+    /// What your edits taught: `auto` is added immediately (with Undo); `ask` replaces an ordinary
+    /// word with a similar or sound-alike word ("lean" → "liens", "clod" → "Claude") and is offered
+    /// with a one-click prompt so nothing rewrites a common word without your yes.
+    public struct Result: Equatable, Sendable {
+        public var auto: [PersonalDictionary.Entry]
+        public var ask: [PersonalDictionary.Entry]
+        public static let empty = Result(auto: [], ask: [])
+        public var isEmpty: Bool { auto.isEmpty && ask.isEmpty }
+        public init(auto: [PersonalDictionary.Entry] = [], ask: [PersonalDictionary.Entry] = []) {
+            self.auto = auto; self.ask = ask
+        }
+    }
+
     /// `isWord`: whether a word is ordinary vocabulary (the app asks the system spell checker; a
     /// name it happens to know, like "sara", doesn't count, see `CorrectionWatch.isWord`).
-    /// Changing a real word is editing, not a misheard name, and is never learned.
+    /// Changing a real word is never auto-learned; use `analyze` to also get one-click prompts.
     public static func corrections(typed: String, before: String, after: String, now: String,
                                    known: PersonalDictionary = .empty,
                                    isWord: (String) -> Bool = { _ in false }) -> [PersonalDictionary.Entry] {
+        analyze(typed: typed, before: before, after: after, now: now, known: known, isWord: isWord).auto
+    }
+
+    /// Splits fixes into automatic Dictionary entries (`auto`) and one-click suggestions (`ask`).
+    public static func analyze(typed: String, before: String, after: String, now: String,
+                               known: PersonalDictionary = .empty,
+                               isWord: (String) -> Bool = { _ in false }) -> Result {
         // What is left of the dictation: the field minus the untouched text around it.
-        guard now.count >= before.count, now.hasPrefix(before) else { return [] }
+        guard now.count >= before.count, now.hasPrefix(before) else { return .empty }
         var middle = String(now.dropFirst(before.count))
         if !after.isEmpty {
-            guard middle.hasSuffix(after) else { return [] }
+            guard middle.hasSuffix(after) else { return .empty }
             middle = String(middle.dropLast(after.count))
         }
-        guard middle != typed else { return [] }
+        guard middle != typed else { return .empty }
         let a = words(typed), b = words(middle)
-        guard !a.isEmpty, !b.isEmpty, abs(a.count - b.count) <= maxDrift else { return [] }
+        guard !a.isEmpty, !b.isEmpty, abs(a.count - b.count) <= maxDrift else { return .empty }
 
-        var out: [PersonalDictionary.Entry] = []
+        var auto: [PersonalDictionary.Entry] = []
+        var ask: [PersonalDictionary.Entry] = []
         for (old, new) in substitutions(a, b) {
             guard old.count <= maxRun, new.count <= maxRun else { continue }
             let from = old.joined(separator: " "), to = new.joined(separator: " ")
-            guard from != to, similar(from, to), to.contains(where: \.isLetter),
-                  isRespelling(old, new, isWord: isWord) else { continue }
+            guard from != to, to.contains(where: \.isLetter) else { continue }
             if known.entries.contains(where: { $0.from.lowercased() == from.lowercased() && $0.to == to }) { continue }
-            out.append(.init(from, to))
+            if similar(from, to), isRespelling(old, new, isWord: isWord) {
+                auto.append(.init(from, to))
+            } else if let entry = suggestedEntry(old, new, known: known, isWord: isWord) {
+                ask.append(entry)
+            }
         }
-        return Array(out.prefix(3))
+        return Result(auto: Array(auto.prefix(3)), ask: Array(ask.prefix(2)))
     }
 
     /// Where a paste of `typed` landed, from the field's text before the paste (`was`) and after it
@@ -106,11 +130,122 @@ public enum CorrectionLearner {
         // Cut short ("Rishab" → "Rish"): a word being retyped, caught halfway.
         if f.count > t.count, f.hasPrefix(t) { return false }
         // A word plus or minus a grammatical ending ("fix" → "fixes", "walked" → "walk").
-        let endings = ["s", "es", "ed", "d", "ing", "er", "ly", "'s", "’s"]
-        if endings.contains(where: { t == f + $0 || f == t + $0 }) { return false }
+        if isGrammaticalInflection(f, t) { return false }
         // Real words are never respelled into a name: every later "her" would become "Hersh", every
         // "see my" "Seema". Except into a product name heard as words ("get hub" → "GitHub").
         return !oldReal || (innerCapital && old.count != new.count)
+    }
+
+    private static let endings = ["s", "es", "ed", "d", "ing", "er", "ly", "'s", "’s"]
+
+    private static func isGrammaticalInflection(_ f: String, _ t: String) -> Bool {
+        endings.contains { t == f + $0 || f == t + $0 }
+    }
+
+    /// Common function words: swapping two of these ("then" → "there", "this" → "that") is editing,
+    /// never a Dictionary suggestion.
+    private static let functionWords: Set<String> = [
+        "the", "this", "that", "these", "those", "then", "than", "there", "their", "they", "them", "they're", "theirs",
+        "where", "were", "what", "when", "which", "while", "whose", "whom", "with", "will", "would", "could", "should",
+        "from", "have", "has", "had", "been", "being", "into", "onto", "over", "under", "about", "after", "before",
+        "here", "some", "same", "such", "very", "just", "only", "also", "more", "most", "much", "many",
+        "your", "you're", "yours", "our", "ours", "are", "was", "not", "but", "for", "and", "can", "cannot",
+        "don't", "didn't", "won't", "isn't", "aren't", "wasn't", "weren't", "her", "him", "his", "she", "its", "it's",
+        "all", "any", "each", "both", "few", "other", "another", "every",
+    ]
+
+    /// Irregular verb tense pairs with small edit distance ("send" → "sent", "build" → "built"):
+    /// fixing tense is grammar, not a Dictionary rule.
+    private static let irregularPairs: Set<String> = [
+        "send\tsent", "spend\tspent", "build\tbuilt", "lend\tlent", "bend\tbent", "make\tmade",
+        "take\ttook", "come\tcame", "give\tgave", "know\tknew", "find\tfound", "keep\tkept",
+        "leave\tleft", "meet\tmet", "run\tran", "say\tsaid", "see\tsaw", "tell\ttold",
+        "feel\tfelt", "hold\theld", "lead\tled", "lose\tlost", "mean\tmeant", "pay\tpaid",
+        "sell\tsold", "sleep\tslept", "speak\tspoke", "stand\tstood", "win\twon", "begin\tbegan",
+        "break\tbroke", "choose\tchose", "drive\tdrove", "fall\tfell", "get\tgot", "grow\tgrew",
+        "hear\theard", "hide\thid", "ring\trang", "rise\trose", "sing\tsang", "sit\tsat", "wake\twoke",
+    ]
+
+    private static func isIrregularTense(_ a: String, _ b: String) -> Bool {
+        irregularPairs.contains("\(a)\t\(b)") || irregularPairs.contains("\(b)\t\(a)")
+    }
+
+    /// A fix that wasn't auto-learned (typically an ordinary word replaced by a similar or sound-alike
+    /// word like "lean" → "liens" or "clod" → "Claude"), worth offering in a one-click prompt.
+    static func suggestedEntry(_ old: [String], _ new: [String], known: PersonalDictionary,
+                               isWord: (String) -> Bool) -> PersonalDictionary.Entry? {
+        let from = old.joined(separator: " "), to = new.joined(separator: " ")
+        let f = from.lowercased(), t = to.lowercased()
+        guard f != t else { return nil } // pure case change ("the" → "The", "am" → "AM")
+        // Do not prompt to reverse or chain an existing Dictionary entry ("lean → liens", then "liens" fixed back).
+        if known.entries.contains(where: { $0.to.lowercased() == f }) { return nil }
+        let x = Array(f.filter { !$0.isWhitespace }), y = Array(t.filter { !$0.isWhitespace })
+        guard min(x.count, y.count) >= 3 else { return nil }
+        let sameLetters = x == y
+        let oldReal = old.allSatisfy { isWord($0.lowercased()) }
+        if sameLetters && old.count != new.count { return nil } // "may be" → "maybe" (product names already auto-learned)
+        let (short, long) = f.count <= t.count ? (f, t) : (t, f)
+        if long.count - short.count >= 3, long.hasPrefix(short) || long.hasSuffix(short) { return nil }
+        if f.count > t.count, f.hasPrefix(t) { return nil }
+        if isGrammaticalInflection(f, t) || isIrregularTense(f, t) { return nil }
+        if functionWords.contains(f) && functionWords.contains(t) { return nil }
+        guard similar(from, to) || soundsAlike(from, to) else { return nil }
+
+        // If a real word was fixed at the start of a sentence ("Lean" → "Liens"), store normal words
+        // lower-case so mid-sentence uses aren't capitalised; proper nouns ("Claude", "Hersh") keep case.
+        let cleanFrom = (oldReal && isTitleCase(from)) ? f : from
+        let cleanTo = (isTitleCase(to) && new.allSatisfy { isWord($0.lowercased()) }) ? t : to
+        if known.entries.contains(where: { $0.from.lowercased() == cleanFrom.lowercased() && $0.to == cleanTo }) { return nil }
+        return .init(cleanFrom, cleanTo)
+    }
+
+    private static func isTitleCase(_ s: String) -> Bool {
+        guard let first = s.first, first.isUppercase else { return false }
+        return s.dropFirst().allSatisfy { !$0.isUppercase }
+    }
+
+    /// Catches homophones and phonetic mishearings that edit distance alone rejects ("lean" → "liens",
+    /// "clod" → "Claude", "croc" → "Grok"), without matching unrelated rewrites ("report" → "invoice").
+    static func soundsAlike(_ from: String, _ to: String) -> Bool {
+        let x = Array(from.lowercased().filter { !$0.isWhitespace })
+        let y = Array(to.lowercased().filter { !$0.isWhitespace })
+        guard min(x.count, y.count) >= 3 else { return false }
+        let maxLen = max(x.count, y.count)
+        guard ASRMetrics.editDistance(x, y) <= max(2, Int(ceil(Double(maxLen) * 0.6))) else { return false }
+        let sx = phoneticSkeleton(from), sy = phoneticSkeleton(to)
+        guard min(sx.count, sy.count) >= 2 else { return false }
+        if sx == sy || sx + "s" == sy || sy + "s" == sx { return true }
+        // Voiced/unvoiced initial consonant pair with identical rest ("croc" → "Grok": krk vs grk).
+        if sx.count >= 3, sy.count >= 3, sx.dropFirst() == sy.dropFirst(),
+           let a = sx.first, let b = sy.first {
+            let pair = "\(a)\(b)"
+            if ["kg", "gk", "pb", "bp", "td", "dt", "fv", "vf", "sz", "zs"].contains(pair) { return true }
+        }
+        return false
+    }
+
+    private static func phoneticSkeleton(_ s: String) -> String {
+        var w = String(s.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        guard !w.isEmpty else { return "" }
+        for (a, b) in [("ph", "f"), ("gh", ""), ("ck", "k"), ("qu", "k"), ("sh", "s"), ("ch", "c"),
+                       ("th", "t"), ("wh", "w"), ("kn", "n"), ("wr", "r"),
+                       ("ce", "se"), ("ci", "si"), ("cy", "sy")] {
+            w = w.replacingOccurrences(of: a, with: b)
+        }
+        w = String(w.map { ch -> Character in
+            switch ch {
+            case "c", "q": return "k"
+            case "z": return "s"
+            default: return ch
+            }
+        })
+        guard let first = w.first else { return "" }
+        var out = String(first)
+        for ch in w.dropFirst() {
+            if "aeiouyhw".contains(ch) { continue }
+            if out.last != ch { out.append(ch) }
+        }
+        return out
     }
 
     /// Words with their edge punctuation removed ("GitHub," → "GitHub").

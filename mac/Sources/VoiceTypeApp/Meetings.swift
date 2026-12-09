@@ -171,6 +171,8 @@ final class MeetingController: ObservableObject {
         let text: String
         var action: String?
         var run: (() -> Void)?
+        /// Optional dismiss button (×), e.g. "don't ask again" on a Dictionary suggestion.
+        var dismiss: (() -> Void)?
         var seconds: TimeInterval = 5
         /// False once the notice no longer applies (it is then not shown).
         var valid: (() -> Bool)?
