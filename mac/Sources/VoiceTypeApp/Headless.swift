@@ -283,6 +283,7 @@ enum Headless {
         watch.watch(field, typed: text) { result in
             if !result.auto.isEmpty { print("LEARNED " + result.auto.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
             if !result.ask.isEmpty { print("SUGGESTED " + result.ask.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
+            if !result.remove.isEmpty { print("REMOVE " + result.remove.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
             exit(0)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {

@@ -36,8 +36,7 @@ final class FlowModel: ObservableObject {
     @Published var notice = ""
     @Published var noticeAction: String?
     @Published var noticeDismissible = false
-    /// The mouse is over a notice pill: it stays until the mouse leaves.
-    @Published var noticeHover = false { didSet { if noticeHover != oldValue { onNoticeHover?(noticeHover) } } }
+    @Published var noticeDismissHelp = "Dismiss"
     @Published var showIdle = true
     @Published var meeting: Meeting?
     @Published var meetingLevels = Array(repeating: MeetingLevel(), count: 14)
@@ -55,7 +54,6 @@ final class FlowModel: ObservableObject {
     var onMeetingOpen: () -> Void = {}
     var onNoticeAction: () -> Void = {}
     var onNoticeDismiss: () -> Void = {}
-    var onNoticeHover: ((Bool) -> Void)?
     var onCallRecord: () -> Void = {}
     var onCallDismiss: () -> Void = {}
 
@@ -86,7 +84,6 @@ final class FlowBar {
     let model = FlowModel()
     private let panel: FlowPanel
     private var noticeHide: DispatchWorkItem?
-    private var noticeDeadline = Date.distantPast
     private var noticeThen: () -> FlowModel.Phase = { .idle }
 
     init() {
@@ -103,7 +100,6 @@ final class FlowBar {
         panel.contentView = host
         model.showIdle = UserDefaults.standard.bool(forKey: Key.flowBarIdle)
         model.onResize = { [weak self] in self?.layout() }
-        model.onNoticeHover = { [weak self] hovered in self?.noticeHoverChanged(hovered) }
         layout()
         // A pill shown before you switch to another Space (often a full-screen app) stays behind on
         // the old one; showing it again after the switch brings it to the Space you're on.
@@ -120,7 +116,6 @@ final class FlowBar {
         if phase != .notice {
             noticeHide?.cancel()
             noticeHide = nil
-            model.noticeHover = false
             model.noticeDismissible = false
         }
         if phase == .listening || phase == .handsFree, model.phase != .listening, model.phase != .handsFree {
@@ -130,15 +125,15 @@ final class FlowBar {
         layout()
     }
 
-    /// `then`: what to show when the notice goes away (decided at that moment). Hovering pauses hide.
-    func notice(_ text: String, action: String? = nil, dismissible: Bool = false, seconds: TimeInterval = 4,
-                then: @escaping () -> FlowModel.Phase = { .idle }) {
+    /// `then`: what to show when the notice goes away (decided at that moment). Hovering keeps it up.
+    func notice(_ text: String, action: String? = nil, dismissible: Bool = false, dismissHelp: String = "Dismiss",
+                seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
         noticeHide?.cancel()
         model.notice = text
         model.noticeAction = action
         model.noticeDismissible = dismissible
+        model.noticeDismissHelp = dismissHelp
         noticeThen = then
-        noticeDeadline = Date().addingTimeInterval(seconds)
         set(.notice)
         scheduleNoticeHide(after: seconds)
     }
@@ -147,29 +142,25 @@ final class FlowBar {
         noticeHide?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.model.phase == .notice else { return }
-            if self.model.noticeHover { return }
+            // Keep the pill up while the pointer is over it (doesn't rely on SwiftUI's onHover).
+            if self.panel.frame.contains(NSEvent.mouseLocation) {
+                self.scheduleNoticeHide(after: 1.5)
+                return
+            }
             self.set(self.noticeThen())
         }
         noticeHide = item
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func noticeHoverChanged(_ hovered: Bool) {
-        guard model.phase == .notice else { return }
-        if hovered {
-            noticeHide?.cancel()
-        } else {
-            scheduleNoticeHide(after: max(1.5, noticeDeadline.timeIntervalSinceNow))
-        }
-    }
-
-    /// Offers (or updates, or withdraws) the call card. It waits while a dictation or notice has the bar.
-    func setCall(_ c: FlowModel.Call?) {
-        guard c != model.call else { return }
+    /// Offers (or updates, or withdraws) the call card. It waits while a dictation or notice has the bar,
+    /// unless `preemptNotice` yields a lower-priority prompt so call recording isn't delayed.
+    func setCall(_ c: FlowModel.Call?, preemptNotice: Bool = false) {
+        guard c != model.call || (preemptNotice && c != nil && model.phase == .notice) else { return }
         model.call = c
         if c == nil {
             if model.phase == .call { set(.idle) }
-        } else if model.phase == .idle || model.phase == .meeting {
+        } else if model.phase == .idle || model.phase == .meeting || (preemptNotice && model.phase == .notice) {
             set(.call)
         } else if model.phase == .call {
             layout()
@@ -436,7 +427,7 @@ struct FlowBarView: View {
     private var notice: some View {
         shell {
             Circle().fill(Color(red: 0.96, green: 0.647, blue: 0.141)).frame(width: 8, height: 8)
-            Text(model.notice).font(.system(size: 13, weight: .medium)).foregroundColor(.white).lineLimit(1)
+            Text(model.notice).font(.system(size: 13, weight: .medium)).foregroundColor(.white).lineLimit(1).truncationMode(.middle)
             if let action = model.noticeAction {
                 Button(action: model.onNoticeAction) {
                     Text(action).font(.system(size: 12, weight: .semibold)).foregroundColor(.black)
@@ -450,12 +441,11 @@ struct FlowBarView: View {
                         .frame(width: 26, height: 26).background(Circle().fill(Color.white.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
-                .help("Don’t ask again for this word")
+                .help(model.noticeDismissHelp)
                 .accessibilityLabel("Dismiss")
             }
         }
         .padding(.trailing, model.noticeDismissible ? -8 : 0)
-        .onHover { model.noticeHover = $0 }
         .accessibilityElement(children: .contain)
     }
 }

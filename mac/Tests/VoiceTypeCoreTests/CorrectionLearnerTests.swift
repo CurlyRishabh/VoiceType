@@ -141,10 +141,12 @@ import Testing
     // MARK: Option A — one-click prompt for real-word fixes
 
     func analyze(_ typed: String, _ now: String, vocab: Set<String> = Self.vocabulary,
-                 known: PersonalDictionary = .empty) -> (auto: [String], ask: [String]) {
+                 known: PersonalDictionary = .empty) -> (auto: [String], ask: [String], remove: [String]) {
         let r = CorrectionLearner.analyze(typed: typed, before: "", after: "", now: now,
                                           known: known, isWord: { vocab.contains($0) })
-        return (r.auto.map { "\($0.from)→\($0.to)" }, r.ask.map { "\($0.from)→\($0.to)" })
+        return (r.auto.map { "\($0.from)→\($0.to)" },
+                r.ask.map { "\($0.from)→\($0.to)" },
+                r.remove.map { "\($0.from)→\($0.to)" })
     }
 
     @Test func realWordHomophonePromptsInsteadOfAutoLearning() {
@@ -161,6 +163,23 @@ import Testing
         #expect(r4.auto.isEmpty && r4.ask == ["croc→Grok"])
     }
 
+    @Test func realWordProperNounKeepsCapitalAndJoinedBrandPrompts() {
+        let vocab = Self.vocabulary.union(["post", "in", "slag", "slack", "ask", "grease", "grace",
+                                           "sales", "force", "drop", "box", "may", "be", "maybe", "pay", "off", "payoff"])
+        // Proper nouns that are also common English words keep the capital the user typed.
+        let r1 = analyze("post it in slag today", "post it in Slack today", vocab: vocab)
+        #expect(r1.auto.isEmpty && r1.ask == ["slag→Slack"])
+        let r2 = analyze("ask grease today", "ask Grace today", vocab: vocab)
+        #expect(r2.auto.isEmpty && r2.ask == ["grease→Grace"])
+        // Joined brand names without an inner capital prompt; ordinary joined words stay silent.
+        let r3 = analyze("sync sales force today", "sync Salesforce today", vocab: vocab)
+        #expect(r3.auto.isEmpty && r3.ask == ["sales force→Salesforce"])
+        let r4 = analyze("put in drop box", "put in Dropbox", vocab: vocab)
+        #expect(r4.auto.isEmpty && r4.ask == ["drop box→Dropbox"])
+        let r5 = analyze("it will pay off", "it will payoff", vocab: vocab)
+        #expect(r5.auto.isEmpty && r5.ask.isEmpty)
+    }
+
     @Test func realWordTurnedIntoNamePromptsInsteadOfAutoLearning() {
         let vocab = Self.vocabulary.union(["her", "see", "my", "ask", "send"])
         let r1 = analyze("ask her to send it", "ask Hersh to send it", vocab: vocab)
@@ -172,7 +191,10 @@ import Testing
     @Test func editsGrammarAndFunctionWordsNeverPrompt() {
         let vocab = Self.vocabulary.union(["then", "there", "their", "this", "that", "were", "where", "her", "his",
                                            "send", "sent", "build", "built", "meet", "met", "invoice", "tomorrow",
-                                           "may", "be", "maybe", "am", "us", "good", "great", "call", "email", "lean", "leans"])
+                                           "may", "be", "maybe", "am", "us", "good", "great", "call", "email", "lean", "leans",
+                                           "worked", "fixed", "know", "known", "take", "taken", "you", "your", "can", "can't",
+                                           "now", "not", "cat", "car", "users", "user's", "write", "wrote", "begin", "begun",
+                                           "drink", "drank", "forget", "forgot", "tries", "tried", "using", "used", "man", "men"])
         for (a, b) in [
             ("Put it then.", "Put it there."),
             ("Check there work.", "Check their work."),
@@ -181,9 +203,25 @@ import Testing
             ("Ask her today.", "Ask his today."),
             ("Please fix the bug.", "Please fixes the bug."),
             ("I walk there.", "I walked there."),
+            ("It works today.", "It worked today."),
+            ("He fixes bugs.", "He fixed bugs."),
+            ("Tell the users.", "Tell the user's."),
+            ("She tries hard.", "She tried hard."),
+            ("Keep using it.", "Keep used it."),
             ("It leans left.", "It lean left."),
             ("I send the report.", "I sent the report."),
             ("We build it today.", "We built it today."),
+            ("I write notes.", "I wrote notes."),
+            ("We begin now.", "We begun now."),
+            ("I drink tea.", "I drank tea."),
+            ("I forget that.", "I forgot that."),
+            ("You know this.", "You known this."),
+            ("Please take it.", "Please taken it."),
+            ("Tell you now.", "Tell your now."),
+            ("We can ship.", "We can't ship."),
+            ("Do it now.", "Do it not."),
+            ("Check the cat.", "Check the car."),
+            ("Ask the man.", "Ask the men."),
             ("Send the report tomorrow.", "Send the invoice tomorrow."),
             ("It works good.", "It works great."),
             ("It may be fine.", "It maybe fine."),
@@ -193,24 +231,27 @@ import Testing
             ("Put it in a box.", "Put it in the box."),
         ] {
             let r = analyze(a, b, vocab: vocab)
-            #expect(r.auto.isEmpty && r.ask.isEmpty, "\(a) -> \(b) produced auto=\(r.auto) ask=\(r.ask)")
+            #expect(r.auto.isEmpty && r.ask.isEmpty && r.remove.isEmpty, "\(a) -> \(b) produced \(r)")
         }
     }
 
-    @Test func reverseKnownEntryDoesNotPrompt() {
-        let vocab = Self.vocabulary.union(["lean", "liens", "code"])
+    @Test func reverseKnownEntryOffersRemovalInsteadOfChaining() {
+        let vocab = Self.vocabulary.union(["lean", "liens", "leans", "code"])
         let known = PersonalDictionary([.init("lean", "liens")])
-        // User temporarily changed "liens" back to "lean": do not prompt "Add liens → lean?".
+        // User changed "liens" back to "lean": offer to remove the confirmed entry, don't prompt "Add liens → lean?".
         let r = analyze("liens code", "lean code", vocab: vocab, known: known)
-        #expect(r.auto.isEmpty && r.ask.isEmpty)
+        #expect(r.auto.isEmpty && r.ask.isEmpty && r.remove == ["lean→liens"])
+        // Changing "liens" to a third word ("leans") does not chain or remove.
+        let rChain = analyze("liens code", "leans code", vocab: vocab, known: known)
+        #expect(rChain.auto.isEmpty && rChain.ask.isEmpty && rChain.remove.isEmpty)
         // Already known entry is also skipped.
         let r2 = analyze("lean integration", "liens integration", vocab: vocab, known: known)
-        #expect(r2.auto.isEmpty && r2.ask.isEmpty)
+        #expect(r2.auto.isEmpty && r2.ask.isEmpty && r2.remove.isEmpty)
     }
 
     @Test func autoAndPromptCanCoexistInOneEdit() {
         let vocab = Self.vocabulary.union(["lean", "liens", "ask", "about"])
         let r = analyze("ask Rishab about lean", "ask Rishabh about liens", vocab: vocab)
-        #expect(r.auto == ["Rishab→Rishabh"] && r.ask == ["lean→liens"])
+        #expect(r.auto == ["Rishab→Rishabh"] && r.ask == ["lean→liens"] && r.remove.isEmpty)
     }
 }

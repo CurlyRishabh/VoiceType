@@ -92,7 +92,7 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp README.md "$STAGE/Read Me.md"
 # The notices are in the app (Contents/Resources, Settings → Open-source licences); not again here.
-# LZMA (ULMO, macOS 10.15+): 43 MB -> about 37 MB against zlib (UDZO).
+# LZMA (ULMO, macOS 10.15+): smaller than zlib (UDZO); with stripped libs and fp16 speaker weights, ~22 MB.
 hdiutil create -volname "VoiceType" -srcfolder "$STAGE" -ov -format ULMO "$OUT/VoiceType.dmg" >/dev/null
 rm -rf "$STAGE" "$ICONSET" "$OUT/icon1024.png"
 echo "==> done: $OUT/VoiceType.dmg ($(du -h "$OUT/VoiceType.dmg" | cut -f1))"

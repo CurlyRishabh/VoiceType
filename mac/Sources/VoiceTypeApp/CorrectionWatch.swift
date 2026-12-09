@@ -135,7 +135,7 @@ final class CorrectionWatch {
         DispatchQueue.main.async {
             let result = CorrectionLearner.analyze(typed: typed, before: field.before, after: field.after, now: value,
                                                    known: known, isWord: Self.isWord)
-            Diagnostics.log("corrections: \(why), edited, \(result.auto.count) learned, \(result.ask.count) suggested")
+            Diagnostics.log("corrections: \(why), edited, \(result.auto.count) learned, \(result.ask.count) suggested, \(result.remove.count) remove")
             if !result.isEmpty { report(result) }
         }
     }

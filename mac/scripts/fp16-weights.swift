@@ -87,18 +87,20 @@ func parseFields(_ data: Data) -> [Field] {
             let v = readVarint(data, at: &i)
             fields.append(Field(number: number, wireType: 0, raw: data[start..<i], payload: Data(), varint: v))
         case 1:
-            guard i + 8 <= data.endIndex else { fail("truncated 64-bit field") }
+            guard 8 <= data.endIndex - i else { fail("truncated 64-bit field") }
             let p = data[i..<(i + 8)]
             i += 8
             fields.append(Field(number: number, wireType: 1, raw: data[start..<i], payload: p, varint: 0))
         case 2:
-            let len = Int(readVarint(data, at: &i))
-            guard len >= 0, i + len <= data.endIndex else { fail("truncated length-delimited field") }
+            let rawLen = readVarint(data, at: &i)
+            guard let len = Int(exactly: rawLen), len <= data.endIndex - i else {
+                fail("truncated length-delimited field")
+            }
             let p = data[i..<(i + len)]
             i += len
             fields.append(Field(number: number, wireType: 2, raw: data[start..<i], payload: p, varint: 0))
         case 5:
-            guard i + 4 <= data.endIndex else { fail("truncated 32-bit field") }
+            guard 4 <= data.endIndex - i else { fail("truncated 32-bit field") }
             let p = data[i..<(i + 4)]
             i += 4
             fields.append(Field(number: number, wireType: 5, raw: data[start..<i], payload: p, varint: 0))
@@ -132,13 +134,14 @@ func convertFloat32BytesToFloat16(_ bytes: Data, name: String) -> Data {
     var out = Data(count: count * 2)
     bytes.withUnsafeBytes { src in
         out.withUnsafeMutableBytes { dst in
-            let inPtr = src.bindMemory(to: UInt32.self)
-            let outPtr = dst.bindMemory(to: UInt16.self)
             for idx in 0..<count {
-                let f32 = Float(bitPattern: UInt32(littleEndian: inPtr[idx]))
+                let bits = UInt32(littleEndian: src.loadUnaligned(fromByteOffset: idx * 4, as: UInt32.self))
+                let f32 = Float(bitPattern: bits)
                 let f16 = Float16(f32)
                 if !f16.isFinite { fail("\(name) does not fit in float16 (value \(f32) at index \(idx))") }
-                outPtr[idx] = f16.bitPattern.littleEndian
+                let raw16 = f16.bitPattern
+                dst[idx * 2] = UInt8(raw16 & 0xFF)
+                dst[idx * 2 + 1] = UInt8(raw16 >> 8)
             }
         }
     }
@@ -146,7 +149,7 @@ func convertFloat32BytesToFloat16(_ bytes: Data, name: String) -> Data {
 }
 
 /// Converts a large internal float32 TensorProto initializer to float16; returns nil if left as-is.
-func convertInitializer(_ tensorBytes: Data) -> (tensor: Data, castNode: Data)? {
+func convertInitializer(_ tensorBytes: Data, graphInputs: Set<String>, usedNames: inout Set<String>) -> (tensor: Data, castNode: Data)? {
     let fields = parseFields(tensorBytes)
     var dims: [Int] = []
     var dataType: UInt64 = 0
@@ -182,7 +185,15 @@ func convertInitializer(_ tensorBytes: Data) -> (tensor: Data, castNode: Data)? 
     }
 
     guard dataType == tensorFloat, !hasExternalOrSegment, let origName = name, !origName.isEmpty else { return nil }
-    let elementCount = dims.isEmpty ? 0 : dims.reduce(1, *)
+    guard !dims.isEmpty else { return nil }
+    var elementCount = 1
+    for d in dims {
+        if d < 0 { fail("\(origName): negative tensor dimension \(d)") }
+        if d == 0 { return nil }
+        let (next, overflow) = elementCount.multipliedReportingOverflow(by: d)
+        if overflow { fail("\(origName): tensor dimensions overflow") }
+        elementCount = next
+    }
     guard elementCount >= minElements else { return nil }
 
     let sourceBytes: Data
@@ -193,11 +204,22 @@ func convertInitializer(_ tensorBytes: Data) -> (tensor: Data, castNode: Data)? 
     } else {
         return nil
     }
-    guard sourceBytes.count == elementCount * 4 else {
-        fail("\(origName): expected \(elementCount * 4) float32 bytes, got \(sourceBytes.count)")
+    let (expectedBytes, byteOverflow) = elementCount.multipliedReportingOverflow(by: 4)
+    guard !byteOverflow, sourceBytes.count == expectedBytes else {
+        fail("\(origName): expected \(elementCount) float32 values, got \(sourceBytes.count) bytes")
+    }
+    if graphInputs.contains(origName) {
+        fail("\(origName): initializer is also listed in graph.input")
     }
 
     let fp16Name = origName + "_fp16"
+    let castNodeName = origName + "_to_fp32"
+    if usedNames.contains(fp16Name) || usedNames.contains(castNodeName) {
+        fail("\(origName): generated name collision (\(fp16Name) / \(castNodeName))")
+    }
+    usedNames.insert(fp16Name)
+    usedNames.insert(castNodeName)
+
     let fp16Bytes = convertFloat32BytesToFloat16(sourceBytes, name: origName)
 
     var newTensor = Data()
@@ -213,8 +235,36 @@ func convertInitializer(_ tensorBytes: Data) -> (tensor: Data, castNode: Data)? 
     return (newTensor, makeCastNode(from: fp16Name, to: origName))
 }
 
+func collectNames(from messageBytes: Data, stringFields: Set<UInt64>) -> [String] {
+    var names: [String] = []
+    for f in parseFields(messageBytes) where f.wireType == 2 && stringFields.contains(f.number) {
+        if let s = String(data: f.payload, encoding: .utf8), !s.isEmpty { names.append(s) }
+    }
+    return names
+}
+
 func convertGraph(_ graphBytes: Data) -> (graph: Data, convertedCount: Int) {
     let fields = parseFields(graphBytes)
+    var graphInputs: Set<String> = []
+    var usedNames: Set<String> = []
+    for f in fields where f.wireType == 2 {
+        switch f.number {
+        case 1: // NodeProto: input(1), output(2), name(3)
+            for s in collectNames(from: f.payload, stringFields: [1, 2, 3]) { usedNames.insert(s) }
+        case 5: // TensorProto initializer: name(8)
+            for s in collectNames(from: f.payload, stringFields: [8]) { usedNames.insert(s) }
+        case 11: // ValueInfoProto input: name(1)
+            for s in collectNames(from: f.payload, stringFields: [1]) {
+                graphInputs.insert(s)
+                usedNames.insert(s)
+            }
+        case 12: // ValueInfoProto output: name(1)
+            for s in collectNames(from: f.payload, stringFields: [1]) { usedNames.insert(s) }
+        default:
+            break
+        }
+    }
+
     var castNodes: [Data] = []
     var converted = 0
 
@@ -222,7 +272,8 @@ func convertGraph(_ graphBytes: Data) -> (graph: Data, convertedCount: Int) {
     var rewritten: [(number: UInt64, raw: Data)] = []
     rewritten.reserveCapacity(fields.count)
     for f in fields {
-        if f.number == 5, f.wireType == 2, let (tensor, cast) = convertInitializer(f.payload) {
+        if f.number == 5, f.wireType == 2,
+           let (tensor, cast) = convertInitializer(f.payload, graphInputs: graphInputs, usedNames: &usedNames) {
             rewritten.append((5, encodeBytes(field: 5, tensor)))
             castNodes.append(encodeBytes(field: 1, cast))
             converted += 1
@@ -247,6 +298,19 @@ func convertGraph(_ graphBytes: Data) -> (graph: Data, convertedCount: Int) {
     return (out, converted)
 }
 
+func defaultOpsetVersion(_ topFields: [Field]) -> UInt64? {
+    for f in topFields where f.number == 8 && f.wireType == 2 {
+        var domain = ""
+        var version: UInt64 = 0
+        for op in parseFields(f.payload) {
+            if op.number == 1, op.wireType == 2, let s = String(data: op.payload, encoding: .utf8) { domain = s }
+            if op.number == 2, op.wireType == 0 { version = op.varint }
+        }
+        if domain.isEmpty || domain == "ai.onnx" { return version }
+    }
+    return nil
+}
+
 // MARK: - Main
 
 guard CommandLine.arguments.count == 3 else {
@@ -260,6 +324,9 @@ guard let modelData = try? Data(contentsOf: inputURL) else {
 }
 
 let topFields = parseFields(modelData)
+if let opset = defaultOpsetVersion(topFields), opset < 6 {
+    fail("ONNX opset \(opset) is below 6 (Cast with INT 'to' requires opset >= 6)")
+}
 var outModel = Data()
 outModel.reserveCapacity(modelData.count / 2 + 65536)
 var graphCount = 0
