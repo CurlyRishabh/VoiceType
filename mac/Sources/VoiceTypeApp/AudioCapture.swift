@@ -43,14 +43,20 @@ enum AudioDevices {
 
     static func isAlive(_ device: AudioObjectID) -> Bool { (get(device, kAudioDevicePropertyDeviceIsAlive, UInt32(0)) ?? 0) != 0 }
 
+    static func list<T: BitwiseCopyable>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ initial: T,
+                                         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [T] {
+        var addr = address(selector, scope)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(object, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var out = [T](repeating: initial, count: Int(size) / MemoryLayout<T>.stride)
+        guard AudioObjectGetPropertyData(object, &addr, 0, nil, &size, &out) == noErr else { return [] }
+        return out
+    }
+
     /// The formats of a device's input streams, in buffer-list order.
     static func inputFormats(_ device: AudioObjectID) -> [AudioStreamBasicDescription] {
-        var addr = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
-        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &streams) == noErr else { return [] }
-        return streams.compactMap { get($0, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription()) }
+        list(device, kAudioDevicePropertyStreams, AudioStreamID(0), scope: kAudioObjectPropertyScopeInput)
+            .compactMap { get($0, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription()) }
     }
 
     /// VoiceType's own process as a Core Audio object (nil before it has ever used audio).

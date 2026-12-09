@@ -62,9 +62,6 @@ extension SpeechRecognizing {
     func transcribeDraft(_ samples: [Float], prompt: String?, language: String) throws -> (segments: [TimedText], language: String) {
         try transcribeTimed(samples, prompt: prompt, language: language)
     }
-
-    /// In the language the model was loaded for.
-    func transcribe(_ samples: [Float], prompt: String?) -> String { transcribe(samples, prompt: prompt, language: spec.language) }
 }
 
 enum Recognizers {
@@ -129,7 +126,8 @@ final class SherpaRecognizer: SpeechRecognizing {
             config.model_config.whisper.task = s("transcribe")       // translation = decoding as "en"; see AppSettings.engineSpec
             config.model_config.whisper.tail_paddings = -1 // sherpa default; see WhisperBudget for the real fix
         }
-        guard let r = SherpaOnnxCreateOfflineRecognizer(&config) else {
+        // `s` owns the C strings in `config`: keep it alive through the call (-O may free it after its last use).
+        guard let r = withExtendedLifetime(s, { SherpaOnnxCreateOfflineRecognizer(&config) }) else {
             throw EngineError("Could not load the speech model (files damaged or incomplete?).")
         }
         recognizer = r
@@ -137,7 +135,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 
     var languagePerCall: Bool { false }
 
-    func transcribe(_ samples: [Float], prompt: String?, language: String) -> String { transcribe(samples) }
+    func transcribe(_ samples: [Float], prompt: String?, language: String) -> String { (try? decode(samples)) ?? "" }
 
     /// sherpa-onnx gives no times: the chunk is one segment. A decode that fails throws (a meeting
     /// counts the chunk as missing); dictation's `transcribe` still types nothing, as before.
@@ -146,8 +144,6 @@ final class SherpaRecognizer: SpeechRecognizing {
         let seconds = Double(samples.count) / Double(sampleRate)
         return (text.isEmpty ? [] : [TimedText(text: text, start: 0, end: seconds)], spec.language)
     }
-
-    func transcribe(_ samples: [Float]) -> String { (try? decode(samples)) ?? "" }
 
     private func decode(_ samples: [Float]) throws -> String {
         guard !samples.isEmpty else { return "" }
@@ -166,7 +162,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 /// Silero VAD. Used only from the audio queue.
 final class SherpaVAD {
     static let window = 512
-    static let minSilence: Float = 0.5
+    private static let minSilence: Float = 0.5
     private let vad: OpaquePointer
     private var pending: [Float] = []
 
@@ -182,7 +178,7 @@ final class SherpaVAD {
         c.sample_rate = Int32(sampleRate)
         c.num_threads = 1
         c.provider = s("cpu")
-        guard let v = SherpaOnnxCreateVoiceActivityDetector(&c, 60) else { return nil }
+        guard let v = withExtendedLifetime(s, { SherpaOnnxCreateVoiceActivityDetector(&c, 60) }) else { return nil }
         vad = v
     }
 
@@ -223,8 +219,7 @@ final class SherpaDiarizer {
     private let sd: OpaquePointer
 
     /// `threshold`: clustering distance when the number of people isn't known (lower = more speakers).
-    /// `clusters`: the number of voices when it is known (from the call app's screen), else -1.
-    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5, clusters: Int = -1) {
+    init?(segmentation: URL, embedding: URL, threshold: Float = 0.5) {
         let s = CStrings()
         var config = SherpaOnnxOfflineSpeakerDiarizationConfig()
         config.segmentation.pyannote.model = s(segmentation.path)
@@ -233,7 +228,7 @@ final class SherpaDiarizer {
         config.embedding.model = s(embedding.path)
         config.embedding.num_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
         config.embedding.provider = s("cpu")
-        config.clustering.num_clusters = Int32(clusters)
+        config.clustering.num_clusters = -1 // found from the threshold
         config.clustering.threshold = threshold
         config.min_duration_on = 0.3
         config.min_duration_off = 0.5
@@ -326,45 +321,54 @@ enum MeetingSpeakers {
         let sr = Double(sampleRate)
         let timeline = SpeakerAssign.Timeline(segments, total: Double(reader.sampleCount) / sr)
         guard timeline.length >= 4 else { return nil }
-        guard timeline.length <= maxSeconds else {
+        // The call app's count of people speaking (Teams / Slack): one person skips the voice models,
+        // so also a call too long for them.
+        let sightings = MeetingVoiceFiles.readSightings(folder)
+        let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
+        let seen = screenNames ? ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) : nil
+        guard seen == 1 || timeline.length <= maxSeconds else {
             NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
             return nil
         }
-        var samples: [Float] = []
-        samples.reserveCapacity(Int(timeline.length * sr) + sampleRate)
-        for r in timeline.ranges { samples += reader.read(Int(r.lowerBound * sr)..<Int(r.upperBound * sr)) }
         let t0 = Date()
-        guard let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else {
-            NSLog("VoiceType meeting: speaker models failed to load")
-            return nil
-        }
-        var (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
-        // More voices than the call app showed people speaking: one person split by the voice
-        // models (call audio, a voice that changes as they talk). The screen's count wins.
-        let sightings = MeetingVoiceFiles.readSightings(folder)
-        let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
-        if screenNames, let seen = ScreenSpeakers.othersSeen(segments: segments, sightings: sightings), count > seen {
-            NSLog("VoiceType meeting: %d voices, but the call app showed %d people: using %d", count, seen, seen)
-            if seen == 1 {
-                count = 1
-            } else if let fixed = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding, clusters: seen) {
-                (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(fixed.process(samples)))
+        var labelled: [TranscriptSegment], count: Int
+        if seen == 1 {
+            // One person on screen the whole call: the voice models can only split them (the huddle:
+            // 6 voices for 1 person). Skip them: same result, without their time and memory.
+            labelled = segments.map { var s = $0; s.voice = nil; return s }
+            count = 1
+        } else {
+            // Two or more people on screen: the voices as found. Forcing the screen's count on the voice
+            // models made it worse (5-person test call: 2 pairs merged, 4 of 13 lines named wrong,
+            // against 1 without), as did the second pass's time; the screen names the voices after.
+            var samples: [Float] = []
+            samples.reserveCapacity(Int(timeline.length * sr) + sampleRate)
+            for r in timeline.ranges { samples += reader.read(Int(r.lowerBound * sr)..<Int(r.upperBound * sr)) }
+            guard let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else {
+                NSLog("VoiceType meeting: speaker models failed to load")
+                return nil
             }
+            (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
         }
         // One other person: still a voice (1), so it can be named and remembered.
         if count == 1 {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
         }
+        // Names: the call app's screen first (it knows who is talking). Voices the screen gives the same
+        // name are one person the voice models split (call audio): joined before prints are made.
+        var screenNamed: [Int: String] = [:]
+        if screenNames {
+            let named = ScreenSpeakers.names(segments: labelled, sightings: sightings, shared: true).filter { $0.key > 0 }
+            (labelled, screenNamed, count) = ScreenSpeakers.merged(labelled, names: named)
+        }
         var found = Found(segments: labelled, speakers: count)
+        found.names = screenNamed
         // Voice prints only with "Remember voices" on: they are personal data.
         let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
         if remember, count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
             found.prints = voicePrints(labelled, reader: reader, printer: printer)
         }
-        // Names: the call app's screen first (it knows who is talking), then remembered voices.
-        if screenNames {
-            found.names = ScreenSpeakers.names(segments: labelled, sightings: sightings).filter { $0.key > 0 }
-        }
+        // Then remembered voices.
         if remember {
             let left = found.prints.filter { found.names[$0.key] == nil }
             let taken = Set(found.names.values.map { $0.lowercased() })

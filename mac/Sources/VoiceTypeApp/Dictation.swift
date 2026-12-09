@@ -28,6 +28,8 @@ final class Dictation {
     var onEndedByItself: (() -> Void)?
     /// A new dictation was asked for while the last one is still being transcribed or typed.
     var onBusy: (() -> Void)?
+    /// A short notice that isn't an error to fix: the call mic was not muted, or may still be.
+    var onNotice: ((String) -> Void)?
 
     private(set) var state: State = .idle {
         didSet {
@@ -53,6 +55,9 @@ final class Dictation {
     private var split = DictationParts()
     private var parts: [Task<CleanupResult, Never>] = []
     private var warmTimer: Timer?
+    /// Speakers and the call mic, silenced while you dictate when asked (Settings › Dictation).
+    private let mute = DictationMute()
+    private var muted = false
 
     static let holdLimitMillis = 5 * 60_000
     static let handsFreeLimitMillis = 15 * 60_000
@@ -63,7 +68,7 @@ final class Dictation {
         self.polisher = polisher
         self.pipeline = CleanupPipeline(polisher: polisher, timeout: .seconds(3))
         self.history = history
-        speech.isRecording = { [weak self] in self?.recorder != nil }
+        mute.onProblem = { [weak self] in self?.onNotice?($0) }
     }
 
     var isRecording: Bool { recorder != nil }
@@ -109,12 +114,11 @@ final class Dictation {
 
         let front = NSWorkspace.shared.frontmostApplication
         let rec = Recorder(vadModel: models.vadFile)
-        rec.autoStop = false // you decide when to stop: release fn, or tap it in hands-free
         rec.maxDurationMillis = Self.holdLimitMillis
         rec.onLevel = { [weak self] in self?.onLevel?($0) }
         let gen = generation + 1
         generation = gen
-        rec.onAutoStop = { [weak self] _ in
+        rec.onAutoStop = { [weak self] in
             guard let self, self.generation == gen else { return }
             self.onEndedByItself?()
             self.finish()
@@ -133,6 +137,7 @@ final class Dictation {
         Self.cue(Self.startSound) // after the mic is live, so the sound means "speak now"
         recorder = rec
         handsFree = false
+        muted = false
         split = DictationParts()
         parts = []
         startedAt = Date()
@@ -169,6 +174,35 @@ final class Dictation {
         guard let rec = recorder else { return }
         handsFree = true
         rec.maxDurationMillis = Self.handsFreeLimitMillis
+        kept()
+    }
+
+    /// The recording is a real dictation (a hold or hands-free), not a quick tap: mute the speakers
+    /// and the call mic if asked. Not on key-down, so a tap or a double-tap's first tap changes nothing.
+    func kept() {
+        guard recorder != nil, !muted else { return }
+        let d = UserDefaults.standard
+        let speakers = d.bool(forKey: Key.muteSpeakers), callMic = d.bool(forKey: Key.muteCallMic)
+        guard speakers || callMic else { return }
+        muted = true
+        // Let the start sound finish first.
+        let played = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+        let sound = d.bool(forKey: Key.sounds) ? (Self.startSound?.duration ?? 0) : 0
+        mute.begin(speakers: speakers, callMic: callMic, speakersAfter: max(0, sound - played))
+    }
+
+    /// Speakers back on (before the stop sound), call mic back on.
+    private func unmute() {
+        guard muted else { return }
+        muted = false
+        mute.end()
+    }
+
+    /// At quit: everything back on before the app exits, also a call unmute still queued from the
+    /// last dictation.
+    func unmuteAndWait() {
+        muted = false
+        mute.end(wait: true)
     }
 
     /// Throws the recording away (single tap, fn+key shortcut, esc, ✕).
@@ -177,6 +211,7 @@ final class Dictation {
         recorder?.cancel()
         recorder = nil
         warmTimer?.invalidate()
+        unmute()
         handsFree = false
         parts.forEach { $0.cancel() }
         split = DictationParts()
@@ -192,19 +227,14 @@ final class Dictation {
         state = .transcribing
         let gen = generation
         let captured = rec.stop()
+        unmute()
         Self.cue(Self.stopSound) // after stopping, so the sound isn't recorded
         let spec = self.spec
 
         // Only the part not already transcribed in the background is left.
         let start = min(split.decodedUpTo, captured.samples.count)
         let rest = Array(captured.samples[start...])
-        let restSegments = captured.segments.map { segs in
-            segs.compactMap { s -> Segment? in
-                guard s.end > start else { return nil }
-                let a = max(s.start, start)
-                return Segment(start: a - start, length: s.end - a)
-            }
-        }
+        let restSegments = captured.segments.map { DictationParts.relative($0, to: start..<captured.samples.count) }
         if !captured.speechDetected && split.decodedUpTo == 0 {
             done(gen) { self.onMessage?("Didn't catch that") }
             return
@@ -231,7 +261,7 @@ final class Dictation {
         speech.transcribe(spec, chunks: chunks, audioMillis: rest.count * 1000 / sampleRate, prompt: vocabularyPrompt) { [weak self] result in
             DispatchQueue.main.async {
                 switch result {
-                case .success(let t): collect(t.text)
+                case .success(let text): collect(text)
                 case .failure(let e): self?.done(gen) { self?.onMessage?(e.localizedDescription) }
                 }
             }
@@ -282,7 +312,7 @@ final class Dictation {
         speech.transcribe(spec, chunks: chunks, audioMillis: samples.count * 1000 / sampleRate, prompt: vocabularyPrompt) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                let raw = (try? result.get()).map { HallucinationFilter.clean($0.text, speechMillis: speechMs) } ?? ""
+                let raw = (try? result.get()).map { HallucinationFilter.clean($0, speechMillis: speechMs) } ?? ""
                 if let sentences = self.split.decoded(raw) {
                     self.parts.append(self.cleanUpPart(sentences, first: self.parts.isEmpty, last: false))
                 }
@@ -297,7 +327,9 @@ final class Dictation {
         let settings = AppSettings.cleanup(startsSentence: first ? target.startsSentence : true, endsSentence: last ? target.endsSentence : true,
                                            polishAvailable: polisher.isReady, style: target.style.polishStyle)
         let pipeline = self.pipeline
-        return Task { await pipeline.process(raw, settings) }
+        // Spoken commands off: "new paragraph" stays as words, so no break either.
+        let lineBreak = first || !settings.options.applySpokenCommands ? nil : DictationParts.leadingBreak(raw)
+        return Task { await pipeline.process(raw, settings).after(lineBreak) }
     }
 
     /// Waits for every part's clean-up (only the last is usually left), then types them as one text.
@@ -318,7 +350,7 @@ final class Dictation {
                 guard gen == self.generation else { return }
                 if result.text.isEmpty { self.done(gen) { self.onMessage?("Didn't catch that") }; return }
                 PerfLog.shared.annotateLatest(polishMillis: polishOn ? result.polishMillis : -1, note: result.fallbackReason)
-                if UserDefaults.standard.bool(forKey: Key.history), !result.text.isEmpty {
+                if UserDefaults.standard.bool(forKey: Key.history) {
                     self.history.add(.init(date: Date(), text: result.text, raw: raw, engine: spec.kind.rawValue, polished: result.polished,
                                            app: target.appName, style: result.polished ? target.style.title : nil,
                                            audioMillis: audioMillis, handsFree: handsFree))

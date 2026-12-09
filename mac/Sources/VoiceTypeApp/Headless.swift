@@ -280,12 +280,27 @@ enum Headless {
         print("PASTED")
         fflush(stdout)
         let watch = CorrectionWatch()
-        watch.watch(field, typed: text) { learned in
-            print("LEARNED " + learned.map { "\($0.from)→\($0.to)" }.joined(separator: ", "))
+        watch.watch(field, typed: text) { result in
+            if !result.auto.isEmpty { print("LEARNED " + result.auto.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
+            if !result.ask.isEmpty { print("SUGGESTED " + result.ask.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
+            if !result.remove.isEmpty { print("REMOVE " + result.remove.map { "\($0.from)→\($0.to)" }.joined(separator: ", ")) }
             exit(0)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             print("LEARNED none")
+            exit(0)
+        }
+        dispatchMain()
+    }
+
+    /// Mutes the call app's mic as a dictation would, waits, then unmutes (prints each step).
+    static func muteCall(_ all: [String]) -> Never {
+        let seconds = all.count > 2 ? Double(all[2]) ?? 2 : 2
+        DictationMute.echo = true
+        let mute = DictationMute()
+        mute.begin(speakers: false, callMic: true, speakersAfter: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            mute.end(wait: true)
             exit(0)
         }
         dispatchMain()

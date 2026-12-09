@@ -40,10 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var licensesWindow: NSWindow?
     private var lastText: String?
     private var lastApp: String?
-    /// A meeting notice that arrived while a dictation had the flow bar.
-    private var noticeQueue: [MeetingController.Notice] = []
-    /// The queued notice last put on the flow bar, to take it down once it no longer applies.
-    private var shownNotice: (text: String, valid: (() -> Bool)?)?
+    private struct QueuedNotice {
+        let notice: MeetingController.Notice
+        var requeued = false
+    }
+    /// Notices waiting for the flow bar while a dictation, call card or earlier notice is showing.
+    private var noticeQueue: [QueuedNotice] = []
+    /// The queued notice last put on the flow bar (kept so it can be invalidated or yielded once).
+    private var shownNotice: QueuedNotice?
     /// Flow bar and windows kept out of screen capture (a meeting is on and the setting allows it).
     private var captureHidden = false
 
@@ -64,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             return
         }
         AppSettings.registerDefaults()
+        DictationMute.restoreLeftovers()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -87,12 +92,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         dictation.onState = { [weak self] s in self?.dictationState(s) }
         dictation.onLevel = { [weak self] in self?.flowBar.model.push($0) }
-        dictation.onMessage = { [weak self] m in self?.flowBar.notice(m, action: "Fix", onAction: { self?.showOnboarding() }) }
+        dictation.onMessage = { [weak self] m in self?.directNotice(m, action: "Fix", onAction: { self?.showOnboarding() }) }
         dictation.onEndedByItself = { [weak self] in self?.gesture.reset(); self?.stopTimers() }
         dictation.onBusy = { [weak self] in
             // Taps while the last dictation is still being typed used to vanish silently.
-            self?.flowBar.notice("Still typing the last dictation", seconds: 1.5) {
+            self?.directNotice("Still typing the last dictation", seconds: 1.5) {
                 self?.dictation.state == .idle ? .idle : .typing
+            }
+        }
+        dictation.onNotice = { [weak self] m in
+            self?.directNotice(m, seconds: 4) {
+                guard let d = self?.dictation else { return .idle }
+                if d.isRecording { return d.handsFree ? .handsFree : .listening }
+                return d.state == .idle ? .idle : .typing
             }
         }
         dictation.onResult = { [weak self] r, target in self?.deliver(r.text, appName: target.appName) }
@@ -157,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// whisper.cpp's Metal backend aborts the process at exit if a model is still loaded.
     func applicationWillTerminate(_ notification: Notification) {
         scratchpad.saveNow()
+        dictation.unmuteAndWait()
         speech.releaseAndWait()
     }
 
@@ -232,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         case .begin:
             if !dictation.begin() { gesture.reset() }
         case .becameHold:
-            break
+            dictation.kept()
         case .becameHandsFree:
             guard dictation.isRecording else { gesture.reset(); return }
             dictation.enterHandsFree()
@@ -275,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refreshIcon()
         switch s {
         case .listening:
+            yieldShownNotice(onlyDismissible: false)
             flowBar.set(dictation.handsFree ? .handsFree : .listening)
         case .transcribing, .polishing:
             flowBar.set(.typing)
@@ -291,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func meetingPhase(_ p: MeetingController.Phase) {
         if p != .idle, callOffer != nil { withdrawCallOffer() } // started another way (shortcut, menu)
         // A "Stop recording?" card on screen about the meeting that just stopped: gone now.
-        if flowBar.model.phase == .notice, let shown = shownNotice, flowBar.model.notice == shown.text, shown.valid?() == false {
+        if flowBar.model.phase == .notice, let shown = shownNotice, flowBar.model.notice == shown.notice.text, shown.notice.valid?() == false {
             shownNotice = nil
             flowBar.set(.idle)
             DispatchQueue.main.async { [weak self] in self?.showNextNotice() }
@@ -325,22 +339,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Notices with an action (meetings, calls, Dictionary) take turns: they wait while a dictation
     /// is using the flow bar or another one is showing, so a call prompt is never replaced.
     private func meetingNotice(_ n: MeetingController.Notice) {
-        noticeQueue.append(n)
+        if n.dismiss != nil,
+           shownNotice?.notice.text == n.text || noticeQueue.contains(where: { $0.notice.text == n.text }) { return }
+        noticeQueue.append(QueuedNotice(notice: n))
         showNextNotice()
     }
 
+    /// Shows a short dictation or setup notice directly on the flow bar, saving any active dismissible
+    /// prompt first and resuming the notice queue when this notice hides.
+    private func directNotice(_ text: String, action: String? = nil, onAction: (() -> Void)? = nil,
+                              seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
+        yieldShownNotice(onlyDismissible: false)
+        if let onAction {
+            flowBar.model.onNoticeAction = { [weak self] in
+                onAction()
+                self?.flowBar.set(.idle)
+                self?.showNextNotice()
+            }
+        }
+        flowBar.notice(text, action: onAction == nil ? nil : action, seconds: seconds) { [weak self] in
+            let next = then()
+            if next == .idle {
+                DispatchQueue.main.async { self?.showNextNotice() }
+            }
+            return next
+        }
+    }
+
+    /// Saves an unanswered dismissible prompt (at most once) when dictation or a call card needs the bar.
+    /// Returns true if a shown notice was yielded.
+    @discardableResult
+    private func yieldShownNotice(onlyDismissible: Bool) -> Bool {
+        guard flowBar.model.phase == .notice, var active = shownNotice else {
+            if !onlyDismissible { shownNotice = nil }
+            return false
+        }
+        if onlyDismissible && active.notice.dismiss == nil { return false }
+        shownNotice = nil
+        if active.notice.dismiss != nil, !active.requeued {
+            active.requeued = true
+            noticeQueue.insert(active, at: 0)
+        }
+        return true
+    }
+
     private func showNextNotice() {
-        noticeQueue.removeAll { $0.valid?() == false } // about a meeting that has moved on
+        noticeQueue.removeAll { $0.notice.valid?() == false } // about a meeting or entry that has moved on
         guard dictation.state == .idle, flowBar.model.phase != .notice, flowBar.model.phase != .call, !noticeQueue.isEmpty else { return }
-        let n = noticeQueue.removeFirst()
-        shownNotice = (n.text, n.valid)
+        let queued = noticeQueue.removeFirst()
+        let n = queued.notice
+        shownNotice = queued
         let run = n.run
+        let dismiss = n.dismiss
         flowBar.model.onNoticeAction = { [weak self] in
+            self?.shownNotice = nil
             run?()
             self?.flowBar.set(.idle) // done with it (back to the meeting pill, if any)
             self?.showNextNotice()
         }
-        flowBar.notice(n.text, action: n.run == nil ? nil : n.action, seconds: n.seconds) { [weak self] in
+        flowBar.model.onNoticeDismiss = { [weak self] in
+            self?.shownNotice = nil
+            dismiss?()
+            self?.flowBar.set(.idle)
+            self?.showNextNotice()
+        }
+        flowBar.notice(n.text, action: n.run == nil ? nil : n.action, dismissible: n.dismiss != nil,
+                       dismissHelp: n.dismissHelp, seconds: n.seconds) { [weak self] in
+            self?.shownNotice = nil
             DispatchQueue.main.async { self?.showNextNotice() }
             return .idle
         }
@@ -384,32 +449,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: learning from corrections
 
-    private func learned(_ found: [PersonalDictionary.Entry]) {
-        let entries = found.filter { !AppSettings.isUnlearned($0) }
-        guard !entries.isEmpty else { return Diagnostics.log("learned nothing: those fixes were undone before") }
-        let before = AppSettings.dictionary
-        let dict = entries.reduce(before) { $0.learning($1) }
-        AppSettings.dictionary = dict
-        Diagnostics.log("learned \(entries.count) dictionary entr\(entries.count == 1 ? "y" : "ies")")
-        let added = dict.entries.filter { !before.entries.contains($0) }
-        let names = entries.map { "“\($0.to)”" }.joined(separator: ", ")
-        let undo = { [weak self] in
-            // Back to exactly what it was, unless the Dictionary was edited since (then only this lesson
-            // is taken back). Either way it isn't learned again.
-            if AppSettings.dictionary == dict {
-                AppSettings.dictionary = before
-            } else {
-                var d = AppSettings.dictionary
-                for x in added { d = d.minus(x.from) }
-                for x in before.entries where !dict.entries.contains(x) { d = d.plus(x) }
-                AppSettings.dictionary = d
+    private func learned(_ found: CorrectionLearner.Result) {
+        let entries = found.auto.filter { !AppSettings.isUnlearned($0) }
+        if !entries.isEmpty {
+            let before = AppSettings.dictionary
+            let dict = entries.reduce(before) { $0.learning($1) }
+            AppSettings.dictionary = dict
+            Diagnostics.log("learned \(entries.count) dictionary entr\(entries.count == 1 ? "y" : "ies")")
+            let added = dict.entries.filter { !before.entries.contains($0) }
+            let names = entries.map { "“\($0.to)”" }.joined(separator: ", ")
+            let undo = { [weak self] in
+                // Back to exactly what it was, unless the Dictionary was edited since (then only this lesson
+                // is taken back). Either way it isn't learned again.
+                if AppSettings.dictionary == dict {
+                    AppSettings.dictionary = before
+                } else {
+                    var d = AppSettings.dictionary
+                    for x in added { d = d.minus(x.from) }
+                    for x in before.entries where !dict.entries.contains(x) { d = d.plus(x) }
+                    AppSettings.dictionary = d
+                }
+                AppSettings.unlearn(entries + added)
+                self?.mainModel.entries = AppSettings.dictionary.entries
             }
-            AppSettings.unlearn(entries + added)
-            self?.mainModel.entries = AppSettings.dictionary.entries
+            mainModel.entries = dict.entries // the Dictionary tab shows it at once
+            // Through the meeting-notice path: it waits while a dictation has the flow bar.
+            meetingNotice(.init(text: "Added \(names) to Dictionary", action: "Undo", run: undo, seconds: 10))
+        } else if !found.auto.isEmpty {
+            Diagnostics.log("learned nothing: those fixes were undone before")
         }
-        mainModel.entries = dict.entries // the Dictionary tab shows it at once
-        // Through the meeting-notice path: it waits while a dictation has the flow bar.
-        meetingNotice(.init(text: "Added \(names) to Dictionary", action: "Undo", run: undo, seconds: 10))
+
+        // Option A: replacing a real word asks with one click instead of adding silently.
+        let prompts = found.ask.filter { !AppSettings.isUnlearned($0) }
+        for entry in prompts {
+            let add: () -> Void = { [weak self] in
+                let updated = AppSettings.dictionary.plus(entry)
+                AppSettings.dictionary = updated
+                self?.mainModel.entries = updated.entries
+                Diagnostics.log("learned 1 dictionary entry (confirmed)")
+            }
+            let dismiss: () -> Void = {
+                AppSettings.unlearn([entry])
+                Diagnostics.log("dismissed 1 dictionary suggestion")
+            }
+            let stillNeeded: () -> Bool = {
+                !AppSettings.isUnlearned(entry) && !AppSettings.dictionary.entries.contains {
+                    $0.from.lowercased() == entry.from.lowercased() && $0.to == entry.to
+                }
+            }
+            meetingNotice(.init(text: "Add “\(entry.from)” → “\(entry.to)” to Dictionary?",
+                                action: "Add", run: add, dismiss: dismiss,
+                                dismissHelp: "Don’t ask again for this word", seconds: 12, valid: stillNeeded))
+        }
+
+        // Reverting a Dictionary-made real word offers to remove that entry with one click.
+        for entry in found.remove {
+            let remove: () -> Void = { [weak self] in
+                let updated = AppSettings.dictionary.minus(entry.from)
+                AppSettings.dictionary = updated
+                AppSettings.unlearn([entry])
+                self?.mainModel.entries = updated.entries
+                Diagnostics.log("removed 1 dictionary entry (confirmed)")
+            }
+            let keep: () -> Void = {
+                Diagnostics.log("kept 1 dictionary entry")
+            }
+            let stillPresent: () -> Bool = {
+                AppSettings.dictionary.entries.contains {
+                    $0.from.lowercased() == entry.from.lowercased() && $0.to == entry.to
+                }
+            }
+            meetingNotice(.init(text: "Remove “\(entry.from)” → “\(entry.to)” from Dictionary?",
+                                action: "Remove", run: remove, dismiss: keep,
+                                dismissHelp: "Keep in Dictionary", seconds: 12, valid: stillPresent))
+        }
     }
 
     // MARK: calls in other apps
@@ -470,7 +583,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             Diagnostics.log("call: card dismissed")
             self?.withdrawCallOffer()
         }
-        refreshCallCard()
+        let preempted = yieldShownNotice(onlyDismissible: true)
+        refreshCallCard(preemptNotice: preempted)
         callTimer?.invalidate()
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.callTick(0.25) }
         RunLoop.main.add(t, forMode: .common)
@@ -486,12 +600,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if offer.autoStart { recordCall() } else { withdrawCallOffer() }
     }
 
-    private func refreshCallCard() {
+    private func refreshCallCard(preemptNotice: Bool = false) {
         guard let o = callOffer else { return flowBar.setCall(nil) }
         let n = Int(o.left.rounded(.up))
         let text = o.autoStart ? "Recording \(o.app.meetingTitle) in \(n) s"
             : o.app.isBrowser ? "Call started in \(o.app.name)" : "\(o.app.meetingTitle) started"
-        flowBar.setCall(.init(text: text, countdown: o.autoStart ? n : nil))
+        flowBar.setCall(.init(text: text, countdown: o.autoStart ? n : nil), preemptNotice: preemptNotice)
     }
 
     /// Records the call on offer, or the one going on (menu bar menu).
@@ -585,7 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         case .copiedOnly:
             // No Accessibility (a fresh or re-signed build loses it): say why it didn't paste.
-            flowBar.notice("Copied, not pasted: allow Accessibility", action: "Fix") { [weak self] in self?.showOnboarding(at: .typing) }
+            directNotice("Copied, not pasted: allow Accessibility", action: "Fix", onAction: { [weak self] in self?.showOnboarding(at: .typing) })
         }
     }
 
@@ -726,8 +840,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func copyLast() {
         statusItem.menu?.cancelTracking()
         guard let lastText else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lastText, forType: .string)
+        Inserter.copy(lastText)
     }
 
     @objc private func languagePicked(_ sender: NSSegmentedControl) {
@@ -919,9 +1032,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         panel.allowsMultipleSelection = false
         panel.prompt = "Import"
         panel.message = "Choose \(KnownModels.recommended.fileName) (in Downloads), or a models folder"
-        if let home = getpwuid(getuid())?.pointee.pw_dir { // the real Downloads, not the sandbox container's
-            panel.directoryURL = URL(fileURLWithPath: String(cString: home)).appendingPathComponent("Downloads", isDirectory: true)
-        }
+        panel.directoryURL = ModelStore.realHome.appendingPathComponent("Downloads", isDirectory: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         completion("Checking and copying the model…")
         speech.release()
@@ -932,13 +1043,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self.dictation.warmUp()
             }
         }
-    }
-}
-
-extension FlowBar {
-    /// Notice with an action button.
-    func notice(_ text: String, action: String, onAction: @escaping () -> Void) {
-        model.onNoticeAction = onAction
-        notice(text, action: action)
     }
 }

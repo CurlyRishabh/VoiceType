@@ -302,10 +302,7 @@ public enum MeetingFiles {
         try Data(md.utf8).write(to: folder.appendingPathComponent(transcriptMarkdown), options: .atomic)
     }
 
-    public static func readSegments(_ folder: URL) -> [TranscriptSegment] { readTranscript(folder) ?? [] }
-
-    /// nil when transcript.json is missing or unreadable (it is written in one go, so a readable one is complete).
-    public static func readTranscript(_ folder: URL) -> [TranscriptSegment]? { readTranscriptFile(folder)?.segments }
+    public static func readSegments(_ folder: URL) -> [TranscriptSegment] { readTranscriptFile(folder)?.segments ?? [] }
 
     public static func readTranscriptFile(_ folder: URL) -> TranscriptFile? {
         (try? Data(contentsOf: folder.appendingPathComponent(transcriptJSON))).flatMap { try? decoder.decode(TranscriptFile.self, from: $0) }

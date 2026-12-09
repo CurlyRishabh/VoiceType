@@ -13,6 +13,7 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(MeetingCleanup.foldStrayLetters("Uđkkar, ڈaq kar") == "Udkkar, daq kar")
         #expect(MeetingCleanup.foldStrayLetters("José said kal tak") == "José said kal tak")
         #expect(MeetingCleanup.foldStrayLetters("plain text, 9 emails") == "plain text, 9 emails")
+        #expect(MeetingCleanup.foldStrayLetters("José\nڈaq“ok”") == "José\ndaq\"ok\"")
         #expect(MeetingCleanup(script: .latin).clean("acknowledge uđthana hai", previous: nil) == "Acknowledge udthana hai")
     }
 }
@@ -385,11 +386,11 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
     @Test func transcriptValidity() throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(MeetingFiles.readTranscript(dir) == nil)
+        #expect(MeetingFiles.readTranscriptFile(dir)?.segments == nil)
         try MeetingFiles.writeTranscript([], info: MeetingInfo(title: "X", startedAt: Date()), to: dir)
-        #expect(MeetingFiles.readTranscript(dir) == []) // written, even if nobody spoke
+        #expect(MeetingFiles.readTranscriptFile(dir)?.segments == []) // written, even if nobody spoke
         try Data("{".utf8).write(to: dir.appendingPathComponent("transcript.json"))
-        #expect(MeetingFiles.readTranscript(dir) == nil)
+        #expect(MeetingFiles.readTranscriptFile(dir)?.segments == nil)
     }
 
     @Test func recoveredInfoFollowsTheSavedStatus() throws {
@@ -452,16 +453,17 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         #expect(WavReader(url: url.appendingPathExtension("missing")) == nil)
         // Readable while still being written (header sizes may lag).
         #expect(WavReader.sampleCount(url) == 21_000)
-        let back = WavReader.read(url, 100..<200)
+        let back = try #require(WavReader(url: url)).read(100..<200)
         #expect(back.count == 100)
         #expect(zip(back, tone[100..<200]).allSatisfy { abs($0 - $1) < 1e-4 })
-        #expect(WavReader.read(url, 20_500..<30_000).allSatisfy { $0 == 0 }) // clipped to the file
+        #expect(try #require(WavReader(url: url)).read(20_500..<30_000).allSatisfy { $0 == 0 }) // clipped to the file
         // One reader, many reads, while the file keeps growing.
         let reader = try #require(WavReader(url: url))
         try w.append([0.25])
         #expect(reader.sampleCount == 21_001)
         #expect(abs((reader.read(21_000..<21_001).first ?? 0) - 0.25) < 1e-4)
-        #expect(WavReader.read(url, 20_500..<30_000).count == 501)
+        #expect(reader.read(20_500..<30_000).count == 501)
+        #expect(reader.read(40_000..<50_000).isEmpty) // past the end: empty, no trap
         w.close()
         let header = try Data(contentsOf: url).prefix(44)
         #expect(header == WAV.header(dataBytes: 42_002))
@@ -480,7 +482,7 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
         defer { try? FileManager.default.removeItem(at: url) }
         try Data(repeating: 7, count: 1000).write(to: url)
         #expect(WavReader.sampleCount(url) == 0)
-        #expect(WavReader.read(url, 0..<10).isEmpty)
+        #expect(WavReader(url: url) == nil)
     }
 
     @Test func aligner() {

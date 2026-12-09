@@ -127,7 +127,6 @@ final class ScratchpadStore: ObservableObject {
 }
 
 struct ScratchpadView: View {
-    let app: AppDelegate
     @ObservedObject var notes: ScratchpadStore
 
     var body: some View {
@@ -175,7 +174,7 @@ struct ScratchpadView: View {
                     Text("Edited \(note.modified.formatted(date: .abbreviated, time: .shortened)) · \(note.text.split(whereSeparator: \.isWhitespace).count) words")
                         .font(.system(size: 11)).foregroundColor(.secondary)
                     Spacer()
-                    Button { copy(note.text) } label: { Image(systemName: "doc.on.doc") }
+                    Button { Inserter.copy(note.text) } label: { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.borderless).help("Copy the note").accessibilityLabel("Copy the note")
                     Button(role: .destructive) { notes.delete(note.id) } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).help("Delete the note").accessibilityLabel("Delete the note")
@@ -193,11 +192,6 @@ struct ScratchpadView: View {
             }
             .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

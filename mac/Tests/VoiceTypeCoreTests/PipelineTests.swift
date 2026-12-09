@@ -255,6 +255,10 @@ struct AudioLogicTests {
         #expect(p.count <= WhisperPrompt.maxCharacters)
         #expect(WhisperPrompt.meeting([], hinglish: true) == WhisperPrompt.hinglish)
         #expect(WhisperPrompt.isEcho("Tu screen share kar de, main check karta hoon.", prompt: p))
+        // Short everyday lines of the style said for real are not the prompt read back (they would be
+        // decoded again without it, and so translated).
+        #expect(!WhisperPrompt.isEcho("Theek hai, phir call karte hain.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Main check karta hoon.", prompt: p))
         #expect(!WhisperPrompt.isEcho("Haan bhai.", prompt: p))
         #expect(!WhisperPrompt.isEcho("Haan bhai, ChargeBee ka invoice check kar le.", prompt: p))
         #expect(WhisperPrompt.isEcho("ChargeBee, Rishabh.", prompt: p))
@@ -354,5 +358,40 @@ struct DictationPartsTests {
         #expect(p.decoded("he said \"done.\" Version 2.5 is") == "Aur he said \"done.\"")
         #expect(p.finish("out.") == "Version 2.5 is out.")
         #expect(p.finish("") == "")
+    }
+
+    @Test func abbreviationsAndInitialsDoNotEndASentence() {
+        var p = DictationParts()
+        #expect(p.decoded("I met Dr. Smith and J. Doe") == nil)
+        #expect(p.decoded("yesterday, e.g. at lunch. Then") == "I met Dr. Smith and J. Doe yesterday, e.g. at lunch.")
+    }
+
+    @Test func aBreakSaidAtThePartStartIsKept() {
+        #expect(DictationParts.leadingBreak("New paragraph. Second one.") == "\n\n")
+        #expect(DictationParts.leadingBreak(", next line then") == "\n")
+        #expect(DictationParts.leadingBreak("A new paragraph") == nil)
+        // Only the whole command, as the clean-up reads it: "new lines were added" is prose.
+        #expect(DictationParts.leadingBreak("New lines were added to the file.") == nil)
+        #expect(DictationParts.leadingBreak("Newlines are escaped") == nil)
+        #expect(DictationParts.leadingBreak("New paragraphs start here") == nil)
+        #expect(DictationParts.leadingBreak("New line") == "\n")
+        #expect(DictationParts.leadingBreak("newline, then") == "\n")
+        #expect(DictationParts.leadingBreak("Um, new paragraph. Second one.") == "\n\n")
+        // "New paragraph." at the end of a part waits for the next part.
+        var p = DictationParts()
+        #expect(p.decoded("First sentence. New paragraph.") == "First sentence.")
+        #expect(p.finish("Second sentence.") == "New paragraph. Second sentence.")
+        var only = DictationParts()
+        #expect(only.decoded("New paragraph.") == nil)
+        let first = CleanupResult(raw: "a", stage1: "First.", text: "First.", polished: false)
+        let second = CleanupResult(raw: "b", stage1: "Second.", text: "Second.", polished: false).after("\n\n")
+        #expect(CleanupResult.joined([first, second], separator: " ").text == "First.\n\nSecond.")
+        // A part that was only the command (cleaned to nothing) still breaks before the next one.
+        let onlyBreak = CleanupResult(raw: "New paragraph.", stage1: "", text: "", polished: false).after("\n\n")
+        let third = CleanupResult(raw: "c", stage1: "Third.", text: "Third.", polished: false)
+        #expect(CleanupResult.joined([first, onlyBreak, third], separator: " ").text == "First.\n\nThird.")
+        // The first part cleaned to nothing: no blank lines typed before the text.
+        let empty = CleanupResult(raw: "um", stage1: "", text: "", polished: false)
+        #expect(CleanupResult.joined([empty, second], separator: " ").text == "Second.")
     }
 }

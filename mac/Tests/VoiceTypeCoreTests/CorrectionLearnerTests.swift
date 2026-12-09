@@ -137,4 +137,142 @@ import Testing
         let known = PersonalDictionary([.init("Rishab", "Rishabh")])
         #expect(CorrectionLearner.corrections(typed: "Rishab", before: "", after: "", now: "Rishabh", known: known).isEmpty)
     }
+
+    // MARK: Option A — one-click prompt for real-word fixes
+
+    func analyze(_ typed: String, _ now: String, vocab: Set<String> = Self.vocabulary,
+                 known: PersonalDictionary = .empty) -> (auto: [String], ask: [String], remove: [String]) {
+        let r = CorrectionLearner.analyze(typed: typed, before: "", after: "", now: now,
+                                          known: known, isWord: { vocab.contains($0) })
+        return (r.auto.map { "\($0.from)→\($0.to)" },
+                r.ask.map { "\($0.from)→\($0.to)" },
+                r.remove.map { "\($0.from)→\($0.to)" })
+    }
+
+    @Test func realWordHomophonePromptsInsteadOfAutoLearning() {
+        let vocab = Self.vocabulary.union(["lean", "liens", "lien", "integration", "clod", "cloud", "croc", "for", "use", "with"])
+        // "lean" → "liens": never auto-learned, offered as a one-click prompt.
+        let r1 = analyze("for the lean integration", "for the liens integration", vocab: vocab)
+        #expect(r1.auto.isEmpty && r1.ask == ["lean→liens"])
+        // Sentence-start title case normalises ordinary words to lower case, keeps proper nouns capitalised.
+        let r2 = analyze("Lean integration works", "Liens integration works", vocab: vocab)
+        #expect(r2.auto.isEmpty && r2.ask == ["lean→liens"])
+        let r3 = analyze("Clod works well", "Claude works well", vocab: vocab)
+        #expect(r3.auto.isEmpty && r3.ask == ["clod→Claude"])
+        let r4 = analyze("use croc for review", "use Grok for review", vocab: vocab)
+        #expect(r4.auto.isEmpty && r4.ask == ["croc→Grok"])
+    }
+
+    @Test func realWordProperNounKeepsCapitalAndJoinedBrandPrompts() {
+        let vocab = Self.vocabulary.union(["post", "in", "slag", "slack", "ask", "grease", "grace",
+                                           "sales", "force", "drop", "box", "may", "be", "maybe", "pay", "off", "payoff"])
+        // Proper nouns that are also common English words keep the capital the user typed.
+        let r1 = analyze("post it in slag today", "post it in Slack today", vocab: vocab)
+        #expect(r1.auto.isEmpty && r1.ask == ["slag→Slack"])
+        let r2 = analyze("ask grease today", "ask Grace today", vocab: vocab)
+        #expect(r2.auto.isEmpty && r2.ask == ["grease→Grace"])
+        // Joined brand names without an inner capital prompt; ordinary joined words stay silent.
+        let r3 = analyze("sync sales force today", "sync Salesforce today", vocab: vocab)
+        #expect(r3.auto.isEmpty && r3.ask == ["sales force→Salesforce"])
+        let r4 = analyze("put in drop box", "put in Dropbox", vocab: vocab)
+        #expect(r4.auto.isEmpty && r4.ask == ["drop box→Dropbox"])
+        let r5 = analyze("it will pay off", "it will payoff", vocab: vocab)
+        #expect(r5.auto.isEmpty && r5.ask.isEmpty)
+    }
+
+    @Test func realWordTurnedIntoNamePromptsInsteadOfAutoLearning() {
+        let vocab = Self.vocabulary.union(["her", "see", "my", "ask", "send"])
+        let r1 = analyze("ask her to send it", "ask Hersh to send it", vocab: vocab)
+        #expect(r1.auto.isEmpty && r1.ask == ["her→Hersh"])
+        let r2 = analyze("ask see my today", "ask Seema today", vocab: vocab)
+        #expect(r2.auto.isEmpty && r2.ask == ["see my→Seema"])
+    }
+
+    @Test func editsGrammarAndFunctionWordsNeverPrompt() {
+        let vocab = Self.vocabulary.union(["then", "there", "their", "this", "that", "were", "where", "her", "his",
+                                           "send", "sent", "build", "built", "meet", "met", "invoice", "tomorrow",
+                                           "may", "be", "maybe", "am", "us", "good", "great", "call", "email", "lean", "leans",
+                                           "worked", "fixed", "know", "known", "take", "taken", "you", "your", "can", "can't",
+                                           "now", "not", "cat", "car", "users", "user's", "write", "wrote", "begin", "begun",
+                                           "drink", "drank", "forget", "forgot", "tries", "tried", "using", "used", "man", "men",
+                                           "ship", "shipped", "user", "for", "four", "hear", "here", "form", "from", "bit", "but",
+                                           "forgive", "forgave", "fight", "fought", "rewrite", "rewrote", "arise", "arose",
+                                           "overcome", "overcame", "mouse", "mice"])
+        for (a, b) in [
+            ("Put it then.", "Put it there."),
+            ("Check there work.", "Check their work."),
+            ("Fix this bug.", "Fix that bug."),
+            ("Where were they?", "Where where they?"),
+            ("Ask her today.", "Ask his today."),
+            ("Please fix the bug.", "Please fixes the bug."),
+            ("I walk there.", "I walked there."),
+            ("It works today.", "It worked today."),
+            ("It works the build passed.", "It worked. The build passed."),
+            ("We ship then we test.", "We shipped. Then we test."),
+            ("Check there users today.", "Check their user today."),
+            ("He fixes bugs.", "He fixed bugs."),
+            ("Tell the users.", "Tell the user's."),
+            ("She tries hard.", "She tried hard."),
+            ("Keep using it.", "Keep used it."),
+            ("It leans left.", "It lean left."),
+            ("I send the report.", "I sent the report."),
+            ("We build it today.", "We built it today."),
+            ("I write notes.", "I wrote notes."),
+            ("I rewrite code.", "I rewrote code."),
+            ("We begin now.", "We begun now."),
+            ("I drink tea.", "I drank tea."),
+            ("I forget that.", "I forgot that."),
+            ("Please forgive me.", "Please forgave me."),
+            ("They fight bugs.", "They fought bugs."),
+            ("Issues arise fast.", "Issues arose fast."),
+            ("We overcome it.", "We overcame it."),
+            ("You know this.", "You known this."),
+            ("Please take it.", "Please taken it."),
+            ("Tell you now.", "Tell your now."),
+            ("We can ship.", "We can't ship."),
+            ("Do it now.", "Do it not."),
+            ("Check the cat.", "Check the car."),
+            ("Ask the man.", "Ask the men."),
+            ("Move the mouse.", "Move the mice."),
+            ("Wait for it.", "Wait four it."),
+            ("Can you hear?", "Can you here?"),
+            ("Fill the form.", "Fill the from."),
+            ("Just a bit.", "Just a but."),
+            ("Send the report tomorrow.", "Send the invoice tomorrow."),
+            ("It works good.", "It works great."),
+            ("It may be fine.", "It maybe fine."),
+            ("Meet at 10 am.", "Meet at 10 AM."),
+            ("Tell us today.", "Tell US today."),
+            ("It works the build passed.", "It works. The build passed."),
+            ("Put it in a box.", "Put it in the box."),
+        ] {
+            let r = analyze(a, b, vocab: vocab)
+            #expect(r.auto.isEmpty && r.ask.isEmpty && r.remove.isEmpty, "\(a) -> \(b) produced \(r)")
+        }
+    }
+
+    @Test func reverseKnownEntryOffersRemovalInsteadOfChaining() {
+        let vocab = Self.vocabulary.union(["lean", "liens", "leans", "code"])
+        let known = PersonalDictionary([.init("lean", "liens")])
+        // User changed "liens" back to "lean": offer to remove the confirmed entry, don't prompt "Add liens → lean?".
+        let r = analyze("liens code", "lean code", vocab: vocab, known: known)
+        #expect(r.auto.isEmpty && r.ask.isEmpty && r.remove == ["lean→liens"])
+        // Changing "liens" to a third word ("leans") does not chain or remove.
+        let rChain = analyze("liens code", "leans code", vocab: vocab, known: known)
+        #expect(rChain.auto.isEmpty && rChain.ask.isEmpty && rChain.remove.isEmpty)
+        // Already known entry is also skipped.
+        let r2 = analyze("lean integration", "liens integration", vocab: vocab, known: known)
+        #expect(r2.auto.isEmpty && r2.ask.isEmpty && r2.remove.isEmpty)
+        // Reverting a confirmed multi-word entry ("see my" → "Seema") offers Remove instead of auto-adding "see my".
+        let vocab2 = Self.vocabulary.union(["see", "my", "ask"])
+        let known2 = PersonalDictionary([.init("see my", "Seema")])
+        let r3 = analyze("ask Seema today", "ask see my today", vocab: vocab2, known: known2)
+        #expect(r3.auto.isEmpty && r3.ask.isEmpty && r3.remove == ["see my→Seema"])
+    }
+
+    @Test func autoAndPromptCanCoexistInOneEdit() {
+        let vocab = Self.vocabulary.union(["lean", "liens", "ask", "about"])
+        let r = analyze("ask Rishab about lean", "ask Rishabh about liens", vocab: vocab)
+        #expect(r.auto == ["Rishab→Rishabh"] && r.ask == ["lean→liens"] && r.remove.isEmpty)
+    }
 }

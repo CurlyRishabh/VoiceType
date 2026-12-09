@@ -9,16 +9,13 @@ enum Key {
     static let englishEngine = "engine"         // fast_english | hindi_english
     static let script = "script"                // latin | devanagari
     static let translate = "translate_to_english" // type Hindi speech as English
-    static let silenceMs = "silence_ms"
     static let fillers = "rule_fillers", corrections = "rule_corrections", commands = "rule_commands"
     static let capitalize = "rule_capitalize", finalPunct = "rule_final_punct"
-    static let polish = "polish_enabled", polishStyle = "polish_style"
-    static let hotkey = "hotkey"                // index into HotKey.presets
+    static let polish = "polish_enabled"
     static let history = "history_enabled", keepRecordings = "keep_recordings"
     static let dictionary = "dictionary"
     static let snippets = "snippets"            // JSON [Snippet]; absent = the starter ones
     static let unlearned = "unlearned_fixes"     // learned fixes you undid or deleted: never learned again
-    static let showHUD = "show_hud"
     static let sounds = "sounds_enabled"         // start/stop cues
     static let trigger = "trigger"              // fn | right_option | option_space
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
@@ -35,6 +32,8 @@ enum Key {
     static let meetingScreenNames = "meeting_screen_names"   // read who is speaking from the Teams / Slack window
     static let learnCorrections = "learn_corrections"         // add words you fix after dictating to the Dictionary
     static let screenNames = "screen_names"                   // names on screen as spelling hints for the speech model
+    static let muteSpeakers = "mute_speakers_while_dictating" // silence the speakers while you dictate
+    static let muteCallMic = "mute_call_mic_while_dictating"  // press the call app's mute button while you dictate
     static let meetingHideFromCapture = "meeting_hide_from_capture" // flow bar + windows hidden from screen sharing while recording
     static let meetingEchoFilter = "meeting_echo_filter"     // drop my mic's echo of the others (no headphones)
     static let meetingConsentShown = "meeting_consent_shown"
@@ -48,11 +47,11 @@ enum AppSettings {
     static func registerDefaults() {
         d.register(defaults: [
             Key.language: "en", Key.translate: false, Key.englishEngine: EngineKind.hindiEnglish.rawValue, Key.script: "latin",
-            Key.silenceMs: 1500, Key.fillers: true, Key.corrections: true, Key.commands: true,
-            Key.capitalize: true, Key.finalPunct: true, Key.polish: true, Key.polishStyle: "casual",
-            Key.hotkey: 0, Key.history: true, Key.keepRecordings: false, Key.showHUD: true,
+            Key.fillers: true, Key.corrections: true, Key.commands: true,
+            Key.capitalize: true, Key.finalPunct: true, Key.polish: true,
+            Key.history: true, Key.keepRecordings: false,
             Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
-            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.meetingLanguage: "auto", Key.learnCorrections: true, Key.screenNames: true, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
+            Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.meetingLanguage: "auto", Key.learnCorrections: true, Key.screenNames: true, Key.muteSpeakers: false, Key.muteCallMic: false, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
             Key.style(.messages): StyleChoice.casual.rawValue, Key.style(.email): StyleChoice.formal.rawValue,
             Key.style(.notes): StyleChoice.notes.rawValue, Key.style(.other): StyleChoice.off.rawValue,
@@ -103,7 +102,7 @@ enum AppSettings {
 
     /// The engine for meetings: Whisper (whisper.cpp when imported) in the meeting language. Never
     /// "Translate to English": a meeting is transcribed as spoken. Only Moonshine imported: English
-    /// meetings with chunk-level times. nil when no model can do it.
+    /// meetings with chunk-level times (also for "English + Hindi", the default). nil when no model can do it.
     /// `language`: "en", "hi" or "auto"; nil = the meeting language setting.
     static func meetingSpec(_ models: ModelStore, language: String? = nil) -> EngineSpec? {
         let language = language ?? meetingLanguage
@@ -113,7 +112,7 @@ enum AppSettings {
             let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
             return meetingHinglish(language) && cpp ? EngineSpec(kind: .hindiEnglish, language: "en") : spec
         }
-        if language == "en", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
+        if language != "hi", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
         return nil
     }
 
@@ -259,8 +258,6 @@ final class ModelStore {
     func size(_ slot: ModelSlot) -> Int64 {
         files(slot).reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
-
-    func clear(_ slot: ModelSlot) { try? FileManager.default.removeItem(at: dir(slot)) }
 
     /// Imports what the user picked in the Open panel: a single model file (normally the downloaded
     /// `ggml-large-v3-turbo-q5_0.bin`) or a models folder. Returns a human-readable report.

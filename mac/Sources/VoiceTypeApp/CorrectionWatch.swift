@@ -30,7 +30,7 @@ final class CorrectionWatch {
     private var valueSeen: TimeInterval = 0
     static let settle = 0.4
     private var misses = 0
-    private var onLearn: (([PersonalDictionary.Entry]) -> Void)?
+    private var onLearn: ((CorrectionLearner.Result) -> Void)?
 
     /// Often enough to see a fix made just before pressing Return in a chat box.
     static let interval = 0.15
@@ -42,7 +42,7 @@ final class CorrectionWatch {
     /// Starts watching `field` after a dictation was pasted into it. An earlier watch is judged
     /// first. Another dictation into the same field keeps one window from the first dictation to
     /// the end of this one, so a fix in any of them is still seen.
-    func watch(_ field: Inserter.Field, typed: String, onLearn: @escaping ([PersonalDictionary.Entry]) -> Void) {
+    func watch(_ field: Inserter.Field, typed: String, onLearn: @escaping (CorrectionLearner.Result) -> Void) {
         let known = AppSettings.dictionary
         queue.async {
             let previous = self.located ? self.field.map { ($0.element, $0.before) } : nil
@@ -133,10 +133,10 @@ final class CorrectionWatch {
         let (typed, known) = (self.typed, self.known)
         // On the main thread: NSSpellChecker isn't safe to use from other threads (the text is small).
         DispatchQueue.main.async {
-            let learned = CorrectionLearner.corrections(typed: typed, before: field.before, after: field.after, now: value,
-                                                        known: known, isWord: Self.isWord)
-            Diagnostics.log("corrections: \(why), edited, \(learned.count) learned")
-            if !learned.isEmpty { report(learned) }
+            let result = CorrectionLearner.analyze(typed: typed, before: field.before, after: field.after, now: value,
+                                                   known: known, isWord: Self.isWord)
+            Diagnostics.log("corrections: \(why), edited, \(result.auto.count) learned, \(result.ask.count) suggested, \(result.remove.count) remove")
+            if !result.isEmpty { report(result) }
         }
     }
 

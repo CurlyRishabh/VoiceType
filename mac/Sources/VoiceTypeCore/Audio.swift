@@ -287,7 +287,7 @@ public enum WhisperPrompt {
     public static func sameSpeech(_ prompted: String, _ plain: String) -> Bool {
         let x = Array(normalize(prompted).filter { $0 != " " }), y = Array(normalize(plain).filter { $0 != " " })
         guard !x.isEmpty, !y.isEmpty else { return false }
-        return Double(CorrectionLearner.distance(x, y)) <= 0.4 * Double(max(x.count, y.count))
+        return Double(ASRMetrics.editDistance(x, y)) <= 0.4 * Double(max(x.count, y.count))
     }
 
     /// Whisper can "read back" its prompt when there is little real speech. Treat output made only of
@@ -298,7 +298,8 @@ public enum WhisperPrompt {
         if let r = prompt.range(of: hinglish) {
             // Read back from the Hinglish style (a few of its words in a row), or from the glossary.
             let said = normalize(text)
-            if said.split(separator: " ").count >= 4, normalize(hinglish).contains(said) { return true }
+            // 7+ words: shorter lines of the style ("theek hai, phir call karte hain") are also said for real.
+            if said.split(separator: " ").count >= 7, normalize(hinglish).contains(said) { return true }
             prompt.removeSubrange(r)
         }
         let terms = prompt.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty }
@@ -357,8 +358,10 @@ public struct DictationParts: Sendable {
     public init() {}
 
     /// A finished VAD segment. Returns the audio to decode now, with its speech segments (relative to
-    /// the range), if enough is waiting. The VAD finishes a segment only after 0.5 s of silence, so the
-    /// padding after it has already been recorded.
+    /// the range), if enough is waiting. After a pause the padding after the segment is already
+    /// recorded. When the VAD cut long speech (8 s), up to `pad` of it is in neither part: measured on
+    /// 40 real dictations, keeping it (in this part or the next) gave more word errors (677 → 701 and
+    /// 693, one invented sentence), as the piece is part of a word.
     public mutating func segmentFinished(_ seg: Segment) -> (range: Range<Int>, segments: [Segment])? {
         segments.append(seg)
         guard seg.end - decodedUpTo >= minSamples else { return nil }
@@ -379,7 +382,14 @@ public struct DictationParts: Sendable {
     public mutating func decoded(_ text: String) -> String? {
         guard !text.isEmpty else { return nil }
         held = [held, text].filter { !$0.isEmpty }.joined(separator: " ")
-        guard let cut = Self.lastSentenceEnd(held) else { return nil }
+        guard var cut = Self.lastSentenceEnd(held) else { return nil }
+        // A last sentence that is only "new paragraph" goes with the next part, where `leadingBreak`
+        // keeps it (at the end of this part the clean-up would drop it).
+        while Self.lineBreak(held[Self.sentenceStart(held, before: cut)..<cut]) != nil {
+            let start = Self.sentenceStart(held, before: cut)
+            if start == held.startIndex { return nil }
+            cut = start
+        }
         let done = String(held[..<cut]).trimmingCharacters(in: .whitespaces)
         held = String(held[cut...]).trimmingCharacters(in: .whitespaces)
         return done.isEmpty ? nil : done
@@ -393,12 +403,52 @@ public struct DictationParts: Sendable {
 
     static let enders: Set<Character> = [".", "?", "!", "।", "…"]
     static let closers: Set<Character> = ["\"", "'", "”", "’", ")"]
+    /// A full stop after these is not a sentence end ("Dr. Smith", "e.g. a cache", "J. Doe").
+    static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "prof", "st", "jr", "sr", "vs", "etc", "e.g", "i.e", "no", "approx"]
+
+    /// A part that starts with "new paragraph" or "new line": the break the clean-up would drop at the
+    /// start of a text, to put back between this part and the one before.
+    public static func leadingBreak(_ text: String) -> String? {
+        var t = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        // Fillers before it: "Um, new paragraph".
+        while let filler = ["um", "uh", "umm", "hmm", "so", "okay", "ok"].first(where: { t.hasPrefix($0 + ",") || t.hasPrefix($0 + " ") }) {
+            t = String(t.dropFirst(filler.count)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ",")))
+        }
+        // The whole command only (a word end after it), as RuleCleaner reads it: "new lines were added" is prose.
+        func starts(_ command: String) -> Bool {
+            guard t.hasPrefix(command) else { return false }
+            let next = t.dropFirst(command.count).first
+            return next.map { !$0.isLetter && !$0.isNumber } ?? true
+        }
+        if ["new paragraph", "next paragraph", "naya paragraph", "nayaa paragraph", "नया पैराग्राफ"].contains(where: starts) { return "\n\n" }
+        if ["new line", "newline", "next line", "nayi line", "nai line", "nyi line", "नई लाइन"].contains(where: starts) { return "\n" }
+        return nil
+    }
+
+    /// Where the sentence ending at `end` starts: just after the sentence end before it, or the start.
+    static func sentenceStart(_ s: String, before end: String.Index) -> String.Index {
+        let head = String(s[..<end].dropLast())
+        guard let i = lastSentenceEnd(head) else { return s.startIndex }
+        return s.index(s.startIndex, offsetBy: head.distance(from: head.startIndex, to: i))
+    }
+
+    /// The break a sentence that is only a layout command asks for ("New paragraph."), else nil.
+    static func lineBreak(_ sentence: Substring) -> String? {
+        let t = sentence.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+        guard let b = leadingBreak(t) else { return nil }
+        let words = t.split(whereSeparator: \.isWhitespace).filter { !["um", "uh", "so", "okay", "ok"].contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
+        return words.count <= 2 ? b : nil
+    }
 
     /// Just after the last sentence end (with any closing quote) that a space or the end follows.
     static func lastSentenceEnd(_ s: String) -> String.Index? {
         var i = s.endIndex
         while i > s.startIndex {
             let j = s.index(before: i)
+            if s[j] == ".", isAbbreviation(before: j, in: s) {
+                i = j
+                continue
+            }
             if enders.contains(s[j]) {
                 var end = i
                 while end < s.endIndex, closers.contains(s[end]) { end = s.index(after: end) }
@@ -407,5 +457,12 @@ public struct DictationParts: Sendable {
             i = j
         }
         return nil
+    }
+
+    /// The word before the full stop at `dot` is an abbreviation or a single letter (an initial).
+    static func isAbbreviation(before dot: String.Index, in s: String) -> Bool {
+        let start = s[..<dot].lastIndex(where: { $0 == " " || $0 == "\n" }).map(s.index(after:)) ?? s.startIndex
+        let word = s[start..<dot].lowercased()
+        return (word.count == 1 && word.first?.isLetter == true) || abbreviations.contains(word)
     }
 }

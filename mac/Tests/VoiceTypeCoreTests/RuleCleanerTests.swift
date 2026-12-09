@@ -163,6 +163,10 @@ struct TransliteratorTests {
         ("मुझे report send करनी है", "mujhe report send karni hai")
     ]
 
+    @Test func emojiNextToDevanagariSurvives() {
+        #expect(Transliterator.toLatin("नमस्ते 👋 दोस्त।") == "namaste 👋 dost.")
+    }
+
     @Test(arguments: cases) func toLatin(_ input: String, _ expected: String) {
         #expect(Transliterator.toLatin(input) == expected)
     }

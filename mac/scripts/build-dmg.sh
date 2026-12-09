@@ -35,6 +35,11 @@ echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$(swift build -c release --arch arm64 --show-bin-path)/VoiceType" "$APP/Contents/MacOS/VoiceType"
+# Without local symbols: 5.9 MB -> 2.5 MB. Crash reports then show addresses for the app's own code:
+# its symbols are kept next to the DMG (VoiceType.dSYM.zip, not shipped) to read them.
+strip -x "$APP/Contents/MacOS/VoiceType"
+rm -f "$OUT/VoiceType.dSYM.zip"
+ditto -c -k --keepParent "$(swift build -c release --arch arm64 --show-bin-path)/VoiceType.dSYM" "$OUT/VoiceType.dSYM.zip"
 cp vendor/sherpa-onnx/lib/libsherpa-onnx-c-api.dylib vendor/sherpa-onnx/lib/libonnxruntime.dylib "$APP/Contents/Frameworks/"
 # Without their local symbols (not needed to run or to link): 32 MB -> 21 MB.
 strip -x "$APP/Contents/Frameworks/"*.dylib
@@ -42,11 +47,12 @@ strip -x "$APP/Contents/Frameworks/"*.dylib
 WFW="$APP/Contents/Frameworks/whisper.framework"
 ditto --arch arm64 vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework "$WFW"
 rm -rf "$WFW/Headers" "$WFW/Modules" "$WFW/Versions/A/Headers" "$WFW/Versions/A/Modules"
+strip -x "$WFW/Versions/A/whisper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Silero VAD ships in the app (0.6 MB), so users only import the speech model.
 mkdir -p "$APP/Contents/Resources/models/vad"
 cp vendor/silero_vad.onnx "$APP/Contents/Resources/models/vad/"
-# Speaker models (about 30 MB) for telling the other people on a call apart.
+# Speaker models (about 17 MB) for telling the other people on a call apart.
 mkdir -p "$APP/Contents/Resources/models/diarization"
 cp vendor/diarization/segmentation.onnx vendor/diarization/embedding.onnx "$APP/Contents/Resources/models/diarization/"
 cp Resources/THIRD_PARTY_NOTICES.txt "$APP/Contents/Resources/THIRD_PARTY_NOTICES.txt"
@@ -85,7 +91,8 @@ mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp README.md "$STAGE/Read Me.md"
-cp Resources/THIRD_PARTY_NOTICES.txt "$STAGE/Third-Party Notices.txt"
-hdiutil create -volname "VoiceType" -srcfolder "$STAGE" -ov -format UDZO "$OUT/VoiceType.dmg" >/dev/null
-rm -rf "$STAGE" "$ICONSET"
+# The notices are in the app (Contents/Resources, Settings → Open-source licences); not again here.
+# LZMA (ULMO, macOS 10.15+): smaller than zlib (UDZO); with stripped libs and fp16 speaker weights, ~22 MB.
+hdiutil create -volname "VoiceType" -srcfolder "$STAGE" -ov -format ULMO "$OUT/VoiceType.dmg" >/dev/null
+rm -rf "$STAGE" "$ICONSET" "$OUT/icon1024.png"
 echo "==> done: $OUT/VoiceType.dmg ($(du -h "$OUT/VoiceType.dmg" | cut -f1))"

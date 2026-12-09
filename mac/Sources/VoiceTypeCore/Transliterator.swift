@@ -16,8 +16,10 @@ public enum Transliterator {
                 while i < u.count, isWordChar(u[i]) { i += 1 }
                 out += word(Array(u[start..<i]))
             } else {
-                if u[i] == 0x0964 || u[i] == 0x0965 { out += "." } else { out += String(utf16CodeUnits: [u[i]], count: 1) }
-                i += 1
+                // The whole run at once: an emoji is two UTF-16 units, and one alone is not a character.
+                let start = i
+                while i < u.count, !isWordChar(u[i]) { i += 1 }
+                out += String(decoding: u[start..<i].map { $0 == 0x0964 || $0 == 0x0965 ? 0x2E : $0 }, as: UTF16.self) // । ॥ → .
             }
         }
         return out

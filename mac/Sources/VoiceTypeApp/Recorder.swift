@@ -2,29 +2,22 @@ import AVFoundation
 import Foundation
 import VoiceTypeCore
 
-/// Captures the default input with AVAudioEngine, converts to 16 kHz mono Float32, runs Silero VAD
-/// and auto-stops after trailing silence. Audio is kept in memory only.
+/// Captures the default input with AVAudioEngine, converts to 16 kHz mono Float32, and runs Silero VAD.
+/// Audio is kept in memory only.
 final class Recorder {
-    enum StopReason { case user, silence, noSpeech, maxDuration, error }
-
     struct Captured {
         let samples: [Float]
         let segments: [Segment]?
         let speechDetected: Bool
-        let reason: StopReason
         var durationMillis: Int { samples.count * 1000 / sampleRate }
         var speechMillis: Int { segments.map { $0.reduce(0) { $0 + $1.length } * 1000 / sampleRate } ?? durationMillis }
     }
 
     var onLevel: ((Float) -> Void)?
-    var onAutoStop: ((StopReason) -> Void)?
+    var onAutoStop: (() -> Void)?
     /// A finished VAD speech segment (main thread). Used to transcribe long dictations while they happen.
     var onSegment: ((Segment) -> Void)?
 
-    /// Can be switched off mid-recording (tap became a hold).
-    var autoStop = true
-    var silenceMillis = 1500
-    let noSpeechTimeoutMillis = 8000
     var maxDurationMillis = 5 * 60_000
 
     private let engine = AVAudioEngine()
@@ -35,9 +28,7 @@ final class Recorder {
     private var samples: [Float] = []
     private var segments: [Segment] = []
     private var speechSeen = false
-    private var silentSamples = 0
     private var stopped = false
-    private var reason: StopReason = .user
     private var frames = 0
 
     init(vadModel: URL?) {
@@ -70,7 +61,7 @@ final class Recorder {
                 segments += rest
             }
             let c = Captured(samples: samples, segments: vad == nil ? nil : segments,
-                             speechDetected: speechSeen || vad == nil, reason: reason)
+                             speechDetected: speechSeen || vad == nil)
             samples = []
             return c
         }
@@ -79,8 +70,8 @@ final class Recorder {
     /// Copy of already-captured audio, e.g. to transcribe the first minutes of a hands-free session.
     func snapshot(_ range: Range<Int>) -> [Float] {
         queue.sync {
-            let r = max(0, range.lowerBound)..<min(samples.count, range.upperBound)
-            return r.isEmpty ? [] : Array(samples[r])
+            let lo = max(0, range.lowerBound), hi = min(samples.count, range.upperBound)
+            return hi > lo ? Array(samples[lo..<hi]) : []
         }
     }
 
@@ -112,38 +103,25 @@ final class Recorder {
         if stopped { return }
         samples.append(contentsOf: chunk)
 
-        var sum: Float = 0
-        for v in chunk { sum += v * v }
-        let rms = sqrt(sum / Float(max(chunk.count, 1)))
         frames += 1
         if frames % 2 == 0, let onLevel {
-            let db = 20 * log10(max(rms, 1e-9))
-            let level = min(max((db + 55) / 50, 0), 1)
+            let level = AudioLevel.meter(AudioLevel.rms(chunk))
             DispatchQueue.main.async { onLevel(level) }
         }
 
         if let vad {
             vad.accept(chunk)
-            let speech = vad.isSpeech
-            if speech { speechSeen = true; silentSamples = 0 } else if speechSeen { silentSamples += chunk.count }
+            if vad.isSpeech { speechSeen = true }
             let finished = vad.drain()
             segments += finished
             if !finished.isEmpty, let cb = onSegment {
                 DispatchQueue.main.async { finished.forEach(cb) }
             }
-            if autoStop {
-                let silentMs = silentSamples * 1000 / sampleRate + Int(SherpaVAD.minSilence * 1000)
-                if speechSeen && !speech && silentMs >= silenceMillis { finish(.silence); return }
-                if !speechSeen && samples.count * 1000 / sampleRate >= noSpeechTimeoutMillis { finish(.noSpeech); return }
-            }
         }
-        if samples.count * 1000 / sampleRate >= maxDurationMillis { finish(.maxDuration) }
-    }
-
-    private func finish(_ r: StopReason) {
-        reason = r
-        stopped = true
-        let cb = onAutoStop
-        DispatchQueue.main.async { cb?(r) }
+        if samples.count * 1000 / sampleRate >= maxDurationMillis {
+            stopped = true
+            let cb = onAutoStop
+            DispatchQueue.main.async { cb?() }
+        }
     }
 }

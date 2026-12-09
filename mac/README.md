@@ -66,6 +66,14 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
   rules only. Change any of them in VoiceType → Styles.
 * The **menu bar** icon has the last dictation (**Paste again** / Copy), the language switch,
   "Start hands-free", and "Pause fn for 1 hour".
+* **Quiet while you dictate** (Settings → Dictation, both off by default):
+  * *Mute speakers while dictating*: music, videos and calls go silent while VoiceType listens and
+    come back when you stop. Only devices VoiceType muted are unmuted; one you muted stays muted.
+  * *Mute my mic in calls while dictating*: in a Teams, Slack, Zoom or FaceTime call, VoiceType
+    presses the app's own mute button (through Accessibility) and presses it again when you stop,
+    so the call doesn't hear what you dictate. Already muted, or unmuted yourself meanwhile: left
+    as it is. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
+    once the recording is kept (a hold or hands-free).
 * No fn key (most external keyboards)? Settings → Dictation key → **Right ⌥**, or **⌥ Space**
   (⌥ Space needs no Input Monitoring permission).
 

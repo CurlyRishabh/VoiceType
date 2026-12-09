@@ -99,12 +99,10 @@ public final class WavWriter {
 /// Reads back what `WavWriter` wrote (including a file still being written). One open file for
 /// all reads: a meeting reads a chunk every few seconds.
 public final class WavReader {
-    public let url: URL
     private let fd: Int32
 
     /// nil when the file is missing or isn't one of ours.
     public init?(url: URL) {
-        self.url = url
         fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return nil }
         var header = [UInt8](repeating: 0, count: WAV.headerSize)
@@ -123,8 +121,9 @@ public final class WavReader {
 
     /// Samples in `range` (clipped to the file) as Float32.
     public func read(_ range: Range<Int>) -> [Float] {
-        let r = max(0, range.lowerBound)..<min(sampleCount, range.upperBound)
-        guard !r.isEmpty else { return [] }
+        let lo = max(0, range.lowerBound), hi = min(sampleCount, range.upperBound)
+        guard hi > lo else { return [] } // also a range past the end (a Range with lo > hi would trap)
+        let r = lo..<hi
         var pcm = [Int16](repeating: 0, count: r.count)
         let bytes = pcm.withUnsafeMutableBytes { pread(fd, $0.baseAddress, r.count * WAV.bytesPerSample, off_t(WAV.headerSize + r.lowerBound * WAV.bytesPerSample)) }
         guard bytes > 0 else { return [] }
@@ -132,8 +131,6 @@ public final class WavReader {
     }
 
     public static func sampleCount(_ url: URL) -> Int { WavReader(url: url)?.sampleCount ?? 0 }
-
-    public static func read(_ url: URL, _ range: Range<Int>) -> [Float] { WavReader(url: url)?.read(range) ?? [] }
 
     /// Rewrites the header's sizes from the file size (a recording cut off by a crash).
     public static func repairHeader(_ url: URL) {
@@ -234,8 +231,9 @@ public struct LiveChunker: Sendable {
     private mutating func close(total: Int?) -> [ChunkPlan] {
         guard let c = current else { return [] }
         current = nil
-        let r = c.lowerBound..<min(total ?? c.upperBound, c.upperBound)
-        guard !r.isEmpty else { return [] }
+        let hi = min(total ?? c.upperBound, c.upperBound)
+        guard hi > c.lowerBound else { return [] }
+        let r = c.lowerBound..<hi
         let speech = self.speech
         return AudioChunker.split(r, maxChunk).map { piece in
             ChunkPlan(range: piece, speech: speech.compactMap { s in s.clamped(to: piece).isEmpty ? nil : s.clamped(to: piece) })

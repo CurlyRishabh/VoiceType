@@ -429,7 +429,7 @@ final class MeetingPipeline {
               info.durationSeconds, outcome.chunks, outcome.failedChunks, info.decodeSeconds, info.rtf ?? 0, info.tailSeconds ?? 0,
               info.wordCount, removed)
         PerfLog.shared.add(.init(date: Date(), engine: "meeting · " + (outcome.engine.isEmpty ? "–" : outcome.engine),
-                                 audioMillis: Int(outcome.durationSeconds * 1000), decodeMillis: outcome.decodeMillis, loadMillis: 0))
+                                 audioMillis: Int(outcome.durationSeconds * 1000), decodeMillis: outcome.decodeMillis))
         return info
     }
 }

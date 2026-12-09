@@ -35,6 +35,8 @@ final class FlowModel: ObservableObject {
     @Published var elapsed = 0
     @Published var notice = ""
     @Published var noticeAction: String?
+    @Published var noticeDismissible = false
+    @Published var noticeDismissHelp = "Dismiss"
     @Published var showIdle = true
     @Published var meeting: Meeting?
     @Published var meetingLevels = Array(repeating: MeetingLevel(), count: 14)
@@ -51,6 +53,7 @@ final class FlowModel: ObservableObject {
     /// Click on the meeting pill (not its Stop button): the live transcript.
     var onMeetingOpen: () -> Void = {}
     var onNoticeAction: () -> Void = {}
+    var onNoticeDismiss: () -> Void = {}
     var onCallRecord: () -> Void = {}
     var onCallDismiss: () -> Void = {}
 
@@ -81,6 +84,8 @@ final class FlowBar {
     let model = FlowModel()
     private let panel: FlowPanel
     private var noticeHide: DispatchWorkItem?
+    private var noticeHoverUntil = Date.distantPast
+    private var noticeThen: () -> FlowModel.Phase = { .idle }
 
     init() {
         panel = FlowPanel(contentRect: NSRect(x: 0, y: 0, width: 60, height: 16),
@@ -109,7 +114,11 @@ final class FlowBar {
         var phase = requested
         if phase == .idle { phase = model.call != nil ? .call : model.meeting != nil ? .meeting : .idle }
         if phase != .call { model.callHover = false }
-        if phase != .notice { noticeHide?.cancel() }
+        if phase != .notice {
+            noticeHide?.cancel()
+            noticeHide = nil
+            model.noticeDismissible = false
+        }
         if phase == .listening || phase == .handsFree, model.phase != .listening, model.phase != .handsFree {
             model.levels = model.levels.map { _ in 0 }
         }
@@ -117,23 +126,44 @@ final class FlowBar {
         layout()
     }
 
-    /// `then`: what to show when the notice goes away (decided at that moment).
-    func notice(_ text: String, action: String? = nil, seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
+    /// `then`: what to show when the notice goes away (decided at that moment). Hovering keeps it up
+    /// for at most 30 s so a parked cursor can't hold the bar indefinitely.
+    func notice(_ text: String, action: String? = nil, dismissible: Bool = false, dismissHelp: String = "Dismiss",
+                seconds: TimeInterval = 4, then: @escaping () -> FlowModel.Phase = { .idle }) {
+        noticeHide?.cancel()
         model.notice = text
         model.noticeAction = action
+        model.noticeDismissible = dismissible
+        model.noticeDismissHelp = dismissHelp
+        noticeThen = then
+        noticeHoverUntil = Date().addingTimeInterval(seconds + 30)
         set(.notice)
-        let item = DispatchWorkItem { [weak self] in self?.set(then()) }
-        noticeHide = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+        scheduleNoticeHide(after: seconds)
     }
 
-    /// Offers (or updates, or withdraws) the call card. It waits while a dictation or notice has the bar.
-    func setCall(_ c: FlowModel.Call?) {
-        guard c != model.call else { return }
+    private func scheduleNoticeHide(after delay: TimeInterval) {
+        noticeHide?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.model.phase == .notice else { return }
+            // Keep the pill up while the pointer is over it (doesn't rely on SwiftUI's onHover), up to the cap.
+            if self.panel.frame.contains(NSEvent.mouseLocation), Date() < self.noticeHoverUntil {
+                self.scheduleNoticeHide(after: 1.5)
+                return
+            }
+            self.set(self.noticeThen())
+        }
+        noticeHide = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// Offers (or updates, or withdraws) the call card. It waits while a dictation or notice has the bar,
+    /// unless `preemptNotice` yields a lower-priority prompt so call recording isn't delayed.
+    func setCall(_ c: FlowModel.Call?, preemptNotice: Bool = false) {
+        guard c != model.call || (preemptNotice && c != nil && model.phase == .notice) else { return }
         model.call = c
         if c == nil {
             if model.phase == .call { set(.idle) }
-        } else if model.phase == .idle || model.phase == .meeting {
+        } else if model.phase == .idle || model.phase == .meeting || (preemptNotice && model.phase == .notice) {
             set(.call)
         } else if model.phase == .call {
             layout()
@@ -173,7 +203,11 @@ final class FlowBar {
         case .typing: return NSSize(width: 124, height: 44)
         case .notice:
             let text = (model.notice as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).width
-            return NSSize(width: min(560, text + (model.noticeAction == nil ? 48 : 110)), height: 44)
+            let actionW: CGFloat = model.noticeAction.map {
+                ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width + 38
+            } ?? 0
+            let dismissW: CGFloat = model.noticeDismissible ? 32 : 0
+            return NSSize(width: min(560, text + 54 + actionW + dismissW), height: 44)
         case .call:
             let font = NSFont.systemFont(ofSize: 13, weight: .medium)
             let text = ((model.call?.text ?? "") as NSString).size(withAttributes: [.font: font]).width
@@ -280,7 +314,7 @@ struct FlowBarView: View {
         shell {
             // No lock icon: the running timer and the stop button already say "hands-free".
             bars
-            Text(String(format: "%d:%02d", model.elapsed / 60, model.elapsed % 60))
+            Text(Self.clock(model.elapsed))
                 .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundColor(.white)
             Button(action: model.onCancel) {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
@@ -396,7 +430,7 @@ struct FlowBarView: View {
     private var notice: some View {
         shell {
             Circle().fill(Color(red: 0.96, green: 0.647, blue: 0.141)).frame(width: 8, height: 8)
-            Text(model.notice).font(.system(size: 13, weight: .medium)).foregroundColor(.white).lineLimit(1)
+            Text(model.notice).font(.system(size: 13, weight: .medium)).foregroundColor(.white).lineLimit(1).truncationMode(.middle)
             if let action = model.noticeAction {
                 Button(action: model.onNoticeAction) {
                     Text(action).font(.system(size: 12, weight: .semibold)).foregroundColor(.black)
@@ -404,7 +438,18 @@ struct FlowBarView: View {
                 }
                 .buttonStyle(.plain)
             }
+            if model.noticeDismissible {
+                Button(action: model.onNoticeDismiss) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                        .frame(width: 26, height: 26).background(Circle().fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help(model.noticeDismissHelp)
+                .accessibilityLabel("Dismiss")
+            }
         }
+        .padding(.trailing, model.noticeDismissible ? -8 : 0)
+        .accessibilityElement(children: .contain)
     }
 }
 

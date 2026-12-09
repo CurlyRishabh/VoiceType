@@ -146,7 +146,10 @@ enum DictationBench {
                 decodeQ.async {
                     let raw = decode(piece, part.segments, speechMs, nil)
                     lock.lock()
-                    if let text = split.decoded(raw) { tasks.append(Task.detached { await pipeline.process(text, settings) }) }
+                    if let text = split.decoded(raw) {
+                        let lineBreak = tasks.isEmpty ? nil : DictationParts.leadingBreak(text)
+                        tasks.append(Task.detached { await pipeline.process(text, settings).after(lineBreak) })
+                    }
                     lock.unlock()
                 }
             }
@@ -163,7 +166,10 @@ enum DictationBench {
             let raw = restSegs.isEmpty ? "" : decode(Array(samples[from...]), restSegs, speechMs, nil)
             tailDecode = restSegs.isEmpty ? 0 : lastDecode
             let rest = split.finish(raw)
-            if !rest.isEmpty { tasks.append(Task.detached { await pipeline.process(rest, settings) }) }
+            if !rest.isEmpty {
+                let lineBreak = tasks.isEmpty ? nil : DictationParts.leadingBreak(rest)
+                tasks.append(Task.detached { await pipeline.process(rest, settings).after(lineBreak) })
+            }
         }
         let p0 = Date()
         let sem = DispatchSemaphore(value: 0)

@@ -86,3 +86,7 @@ enum SystemAudioPermission {
     /// Privacy & Security → Screen & System Audio Recording (VoiceType is under "System Audio Recording Only").
     static func openSettings() { openPrivacy("Privacy_ScreenCapture") }
 }
+
+func openPrivacy(_ anchor: String) {
+    if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") { NSWorkspace.shared.open(u) }
+}

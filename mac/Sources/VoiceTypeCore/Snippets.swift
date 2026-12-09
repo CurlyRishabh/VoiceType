@@ -70,7 +70,6 @@ public struct SnippetSet: Sendable, Equatable {
     }
 
     public static let empty = SnippetSet([])
-    public var isEmpty: Bool { snippets.isEmpty }
 
     /// The dictation with every cue replaced, and how many were. A dictation that is only a cue
     /// ("My LinkedIn.") becomes only the text, without the punctuation added around the cue. Cues

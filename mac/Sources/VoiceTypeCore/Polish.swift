@@ -114,15 +114,7 @@ public enum PolishGuard {
     static func similar(_ a: String, _ b: String) -> Bool {
         let a = Array(a.utf16), b = Array(b.utf16)
         if abs(a.count - b.count) > 2 { return false }
-        var prev = Array(0...b.count), cur = [Int](repeating: 0, count: b.count + 1)
-        for i in 1...max(a.count, 1) where !a.isEmpty {
-            cur[0] = i
-            for j in 1...max(b.count, 1) where !b.isEmpty {
-                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
-            }
-            swap(&prev, &cur)
-        }
-        return prev[b.count] <= max(1, min(a.count, b.count) / 3)
+        return ASRMetrics.editDistance(a, b) <= max(1, min(a.count, b.count) / 3)
     }
 }
 
@@ -134,12 +126,36 @@ public struct CleanupResult: Sendable, Equatable {
     public var polishMillis: Int = 0
     public var fallbackReason: String? = nil
 
+    /// The same result after a line break: a part that began with "new paragraph" (the clean-up drops
+    /// a break at the start of a text).
+    /// A part that was only "new paragraph" keeps just the break, for the part after it.
+    public func after(_ lineBreak: String?) -> CleanupResult {
+        guard let lineBreak else { return self }
+        var r = CleanupResult(raw: raw, stage1: lineBreak + stage1, text: lineBreak + text, polished: polished)
+        r.polishMillis = polishMillis
+        r.fallbackReason = fallbackReason
+        return r
+    }
+
     /// A long dictation cleaned up part by part (each part while you were still speaking), as one
     /// result. `polishMillis` is the last part's: the polish you waited for after you stopped.
     public static func joined(_ parts: [CleanupResult], separator: String) -> CleanupResult {
-        let kept = parts.filter { !$0.text.isEmpty }
+        var kept = parts.filter { !$0.text.isEmpty }
+        // A break before everything (the first part cleaned to nothing) is not typed.
+        while let first = kept.first, first.text.hasPrefix("\n") {
+            let text = first.text.trimmingCharacters(in: .newlines)
+            if text.isEmpty { kept.removeFirst(); continue }
+            kept[0] = CleanupResult(raw: first.raw, stage1: first.stage1.trimmingCharacters(in: .newlines), text: text, polished: first.polished,
+                                    polishMillis: first.polishMillis, fallbackReason: first.fallbackReason)
+            break
+        }
         guard kept.count > 1 else { return kept.first ?? CleanupResult(raw: "", stage1: "", text: "", polished: false) }
-        let text: (KeyPath<CleanupResult, String>) -> String = { k in kept.map { $0[keyPath: k] }.joined(separator: separator) }
+        // A part that starts with a line break ("new paragraph" said at its start) needs no separator.
+        let text: (KeyPath<CleanupResult, String>) -> String = { k in
+            kept.map { $0[keyPath: k] }.reduce("") { all, next in
+                all.isEmpty ? next : all + (next.hasPrefix("\n") || all.hasSuffix("\n") ? "" : separator) + next
+            }
+        }
         let reasons = Array(Set(kept.compactMap(\.fallbackReason))).sorted()
         return CleanupResult(raw: text(\.raw), stage1: text(\.stage1), text: text(\.text), polished: kept.contains { $0.polished },
                              polishMillis: kept.last?.polishMillis ?? 0, fallbackReason: reasons.isEmpty ? nil : reasons.joined(separator: "; "))

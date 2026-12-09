@@ -53,8 +53,6 @@ public struct TriggerGesture: Sendable {
 
     public init() {}
 
-    public var isActive: Bool { state != .idle }
-
     /// When the caller must send `.tick(now)` so a pending decision can be made.
     public var nextDeadline: TimeInterval? {
         switch state {
