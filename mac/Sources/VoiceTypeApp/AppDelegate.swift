@@ -108,7 +108,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 return d.state == .idle ? .idle : .typing
             }
         }
-        dictation.onResult = { [weak self] r, target in self?.deliver(r.text, appName: target.appName) }
+        dictation.onResult = { [weak self] r, target in
+            guard let self else { return }
+            // Pin the destination at key-down. Never paste a test into another app after a focus change.
+            if target.testing {
+                if !self.onboardingModel.tryText.isEmpty { self.onboardingModel.tryText += " " }
+                self.onboardingModel.tryText += r.text
+            } else {
+                self.deliver(r.text, appName: target.appName)
+            }
+        }
         history.onSaveFailed = { [weak self] _ in
             self?.meetingNotice(.init(text: "Couldn’t save History. Is the disk full?", seconds: 8))
         }
@@ -150,12 +159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         applyTrigger()
         dictation.warmUp()
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.keys.tapRunning else { return }
-            self.applyTrigger() // Input Monitoring may have just been granted
+            self?.refreshTrigger()
         }
 
         installMainMenu()
-        if !UserDefaults.standard.bool(forKey: Key.onboardingDone) || setupProblem != nil { showOnboarding() }
+        if setupStatus.shouldOpen(completed: UserDefaults.standard.bool(forKey: Key.onboardingDone)) { showOnboarding() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -163,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Opening VoiceType again while it runs (Finder, Spotlight, Launchpad) shows its window, as other
     /// apps do. Without this a menu-bar app does nothing visible.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !UserDefaults.standard.bool(forKey: Key.onboardingDone) { showOnboarding() } else { showMainWindow() }
+        if setupStatus.shouldOpen(completed: UserDefaults.standard.bool(forKey: Key.onboardingDone)) { showOnboarding() } else { showMainWindow() }
         return false
     }
 
@@ -228,9 +236,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: trigger key -> gesture -> dictation
 
+    var activeKey: TriggerKey? { keys.activeKey }
+    var hotkeyConflict: Bool { keys.hotkeyConflict }
+    var conflictHint: String { "⌥ Space is unavailable. Free it in the other app or use fn or Right ⌥ with Input Monitoring." }
+    var keyHint: String? {
+        guard TriggerKey.current != .optionSpace, activeKey != TriggerKey.current else { return nil }
+        if KeyMonitor.hasInputMonitoring { return "Reopen VoiceType to use \(TriggerKey.current.short)." }
+        return "Turn on Input Monitoring for \(TriggerKey.current.short)."
+    }
+
     func applyTrigger() {
-        let ok = keys.start(TriggerKey.current)
-        if !ok { NSLog("VoiceType: key listener not running yet (Input Monitoring)") }
+        keys.start(TriggerKey.current)
+        mainModel.refresh += 1
+    }
+
+    func refreshTrigger() {
+        // Do not switch away from a fallback shortcut before receiving its release.
+        guard !dictation.isRecording else { return }
+        let running = keys.tapRunning
+        if running != KeyMonitor.hasInputMonitoring || keys.hotkeyConflict || (!running && activeKey != .optionSpace) {
+            applyTrigger()
+        }
     }
 
     private func send(_ event: TriggerGesture.Event) {
@@ -244,7 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func apply(_ effect: TriggerGesture.Effect) {
         switch effect {
         case .begin:
-            if !dictation.begin() { gesture.reset() }
+            let testing = NSApp.isActive && onboardingWindow?.isVisible == true && onboardingWindow?.isKeyWindow == true
+            if !dictation.begin(testing: testing) { gesture.reset() }
         case .becameHold:
             dictation.kept()
         case .becameHandsFree:
@@ -287,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func dictationState(_ s: Dictation.State) {
         refreshIcon()
+        if onboardingWindow?.isVisible == true { onboardingModel.refresh += 1 }
         switch s {
         case .listening:
             yieldShownNotice(onlyDismissible: false)
@@ -700,7 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         case .copiedOnly:
             // No Accessibility (a fresh or re-signed build loses it): say why it didn't paste.
-            directNotice("Copied, not pasted: allow Accessibility", action: "Fix", onAction: { [weak self] in self?.showOnboarding(at: .typing) })
+            directNotice("Copied. Press ⌘V to paste", action: "Fix", onAction: { [weak self] in self?.showOnboarding() })
         }
     }
 
@@ -752,7 +780,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let sounds = item("Play start/stop sounds", #selector(toggleSounds))
         sounds.state = UserDefaults.standard.bool(forKey: Key.sounds) ? .on : .off
         menu.addItem(sounds)
-        menu.addItem(item(keys.isPaused ? "Resume \(TriggerKey.current.title)" : "Pause \(TriggerKey.current.title) for 1 hour", #selector(togglePause)))
+        let key = activeKey?.short ?? "dictation key"
+        menu.addItem(item(keys.isPaused ? "Resume \(key)" : "Pause \(key) for 1 hour", #selector(togglePause)))
         menu.addItem(.separator())
         menu.addItem(item("New Scratchpad note", #selector(newScratchpadNote)))
         menu.addItem(item("Meetings…", #selector(openMeetings)))
@@ -861,7 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func openSetup() { showOnboarding() }
 
-    @objc private func menuDictation() {
+    @objc func menuDictation() {
         if dictation.isRecording { send(.stopButton) } else { gesture.startHandsFree().forEach(apply) }
     }
 
@@ -896,12 +925,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: windows
 
-    /// The most important thing still missing, if any.
+    var setupStatus: SetupStatus {
+        SetupStatus(modelReady: models.isReady(.vad) && models.isReady(SpeechModelInfo.slot(self)),
+                    microphone: Permissions.isGranted(.microphone), accessibility: Permissions.isGranted(.accessibility),
+                    inputMonitoring: Permissions.isGranted(.inputMonitoring))
+    }
+
+    /// The menu and Settings can suggest optional improvements without reopening Setup on launch.
     var setupProblem: String? {
-        if !(models.isReady(.vad) && (models.isReady(.moonshine) || models.isReady(.whisper))) { return "Speech models aren’t imported yet" }
-        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return "Microphone access is needed" }
-        if TriggerKey.current != .optionSpace && !KeyMonitor.hasInputMonitoring { return "Input Monitoring is needed for the \(TriggerKey.current.title) key" }
-        if !Inserter.isTrusted { return "Allow Accessibility so VoiceType can paste for you" }
+        let status = setupStatus
+        if let blocker = status.blocker { return blocker }
+        if hotkeyConflict { return "⌥ Space is unavailable" }
+        if let keyHint { return "\(keyHint) Use ⌥ Space for now" }
+        if !status.accessibility { return "Allow Accessibility for auto-paste, or paste with ⌘V" }
         return nil
     }
 
@@ -967,27 +1003,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         settingsWindow.map(showOnCurrentSpace)
     }
 
-    /// Opens setup at `step`; without one, after setup was finished, at the first thing still missing
-    /// ("Fix" and "Run setup again" land where they're needed).
-    func showOnboarding(at step: OnboardingModel.Step? = nil) {
-        if let step {
-            onboardingModel.step = step
-        } else if UserDefaults.standard.bool(forKey: Key.onboardingDone) {
-            let needed: [OnboardingModel.Step] = [.microphone, .typing, .key, .models]
-            onboardingModel.step = needed.first { !$0.isDone(self) } ?? .languages
-        }
+    func showOnboarding() {
         if onboardingWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
-                             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            let w = NSWindow(contentViewController: NSHostingController(rootView: OnboardingView(app: self, model: onboardingModel)))
+            w.styleMask = [.titled, .closable]
             w.title = "Set up VoiceType"
-            w.titlebarAppearsTransparent = true
-            w.contentViewController = NSHostingController(rootView: OnboardingView(app: self, model: onboardingModel))
             w.isReleasedWhenClosed = false
             w.center()
             onboardingWindow = w
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.onboardingModel.stop()
+            }
         }
         onboardingModel.refresh += 1
         onboardingWindow.map(showOnCurrentSpace)
+        onboardingModel.start(self)
+    }
+
+    func applicationDidHide(_ notification: Notification) { onboardingModel.stop() }
+    func applicationDidUnhide(_ notification: Notification) {
+        if onboardingWindow?.isVisible == true { onboardingModel.start(self) }
     }
 
     /// Third-party notices shipped in the app bundle (Contents/Resources/THIRD_PARTY_NOTICES.txt).
@@ -1015,7 +1050,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func finishOnboarding() {
         UserDefaults.standard.set(true, forKey: Key.onboardingDone)
-        onboardingModel.step = .languages
         onboardingWindow?.close()
         showMainWindow(.history)
     }

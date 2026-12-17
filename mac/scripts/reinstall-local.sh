@@ -22,6 +22,6 @@ rm -rf build/VoiceType.app # one copy only, so System Settings can't show two "V
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 codesign -d -r- "$APP" 2>&1 | tail -1
 # Setup opens again so every step is checked with the new permissions.
-defaults write "$HOME/Library/Containers/$ID/Data/Library/Preferences/$ID" onboarding_step -int 0
+defaults write "$HOME/Library/Containers/$ID/Data/Library/Preferences/$ID" onboarding_done -bool false
 open "$APP"
-echo "Installed $APP. Grant Microphone, Accessibility and Input Monitoring in setup; System Audio Recording is asked on the first meeting."
+echo "Installed $APP. Allow Microphone in Setup. Accessibility and Input Monitoring are optional; System Audio Recording is asked on the first meeting."

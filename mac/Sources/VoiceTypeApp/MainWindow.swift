@@ -226,7 +226,7 @@ private struct StatusCard: View {
                 .frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(problem ?? (app.isPaused ? "Paused" : "Ready")).font(.system(size: 15, weight: .semibold))
-                Text(problem != nil ? "Fix this so VoiceType can type for you."
+                Text(problem != nil ? (app.setupStatus.blocker != nil ? "Open Setup to start dictating." : "You can also start hands-free from the menu bar.")
                      : app.isPaused ? "\(TriggerKey.current.short) is off for up to an hour. \(SpeechModelInfo.name(app)) is loaded."
                      : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)), runs only on this Mac.")
                     .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -433,7 +433,7 @@ private struct HistoryView: View {
                 VStack(spacing: 6) {
                     Text(history.items.isEmpty ? "Nothing yet" : "No matches").font(.system(size: 15, weight: .semibold))
                     if history.items.isEmpty {
-                        Text("Hold \(TriggerKey.current.short) anywhere and start talking. Double-tap it\(KeyMonitor.handsFreeShortcutOn ? " (or press ⇧⌥ Space)" : "") for hands-free; esc cancels.")
+                        Text("Hold the dictation key and start talking. Double-tap it for hands-free, or start from the menu bar.")
                             .font(.system(size: 13)).foregroundColor(.secondary).multilineTextAlignment(.center)
                     }
                 }
@@ -705,39 +705,14 @@ struct SettingsPane: View {
     @AppStorage(Key.meetingScreenNames) var meetingScreenNames = true
     @ObservedObject private var voiceStore = VoiceStore.shared
 
-    private struct Issue: Identifiable {
-        let id: String
-        let button: String
-        let action: () -> Void
-    }
-
-    /// Only what still needs doing; an empty list collapses to one "all set" row.
-    private var issues: [Issue] {
-        var out: [Issue] = []
-        // Each asks macOS first (which lists VoiceType in System Settings), then opens the pane on later presses.
-        func ask(_ kind: Permissions.Kind, _ title: String) {
-            guard !Permissions.isGranted(kind) else { return }
-            out.append(Issue(id: title, button: Permissions.buttonTitle(kind)) {
-                Permissions.request(kind) {
-                    if kind == .inputMonitoring { app.applyTrigger() }
-                    model.refresh += 1
-                }
-            })
-        }
-        ask(.microphone, "Microphone")
-        ask(.accessibility, "Accessibility (auto-paste)")
-        if trigger != TriggerKey.optionSpace.rawValue { ask(.inputMonitoring, "Input Monitoring (\(TriggerKey.current.title) key)") }
-        if trigger == TriggerKey.fn.rawValue, FnKeySetting.isDoNothing == false {
-            out.append(Issue(id: "Set “Press fn key to” to Do Nothing", button: "Open Keyboard Settings") {
-                FnKeySetting.openKeyboardSettings()
-            })
-        }
-        return out
+    private func refreshPermissions() {
+        app.refreshTrigger()
+        model.refresh += 1
     }
 
     var body: some View {
         let _ = model.refresh
-        let issues = self.issues
+        let status = app.setupStatus
         let slot = SpeechModelInfo.slot(app)
         let modelReady = app.models.isReady(slot)
         Form {
@@ -812,28 +787,20 @@ struct SettingsPane: View {
                 }
             }
             Section("Setup") {
-                if issues.isEmpty {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(.green).accessibilityHidden(true)
-                        Text("Permissions are all set")
-                        Spacer()
-                        Button("Run setup again") { app.showOnboarding() }
-                    }
-                } else {
-                    ForEach(issues) { issue in
-                        HStack {
-                            Image(systemName: "exclamationmark.circle.fill").foregroundColor(.orange).accessibilityHidden(true)
-                            Text(issue.id)
-                            Spacer()
-                            Button(issue.button, action: issue.action)
-                        }
-                    }
-                    if [Permissions.Kind.microphone, .accessibility, .inputMonitoring].contains(where: { Permissions.hasAsked($0) && !Permissions.isGranted($0) }) {
-                        Text("VoiceType is already in those lists in System Settings. Switch it on there; you don’t need to add it.")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    Button("Run setup again") { app.showOnboarding() }
+                if !status.microphone { PermissionRow(kind: .microphone, granted: false, refresh: refreshPermissions) }
+                if !status.accessibility { PermissionRow(kind: .accessibility, granted: false, refresh: refreshPermissions) }
+                if trigger != TriggerKey.optionSpace.rawValue && !status.inputMonitoring {
+                    PermissionRow(kind: .inputMonitoring, granted: false, refresh: refreshPermissions)
                 }
+                if trigger == TriggerKey.fn.rawValue && FnKeySetting.isDoNothing != true {
+                    KeyboardSettingRow(doNothing: FnKeySetting.isDoNothing)
+                }
+                if app.hotkeyConflict {
+                    Text(app.conflictHint).foregroundStyle(.orange)
+                } else if let hint = app.keyHint {
+                    Text("Use ⌥ Space now. \(hint)").foregroundStyle(.secondary)
+                }
+                Button("Run setup again") { app.showOnboarding() }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Speech model")

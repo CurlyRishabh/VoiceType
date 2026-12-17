@@ -1,13 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
+import VoiceTypeCore
 
-/// Which key starts dictation.
-enum TriggerKey: String, CaseIterable {
-    case fn
-    case rightOption = "right_option"
-    case optionSpace = "option_space"
-
+extension TriggerKey {
     var title: String {
         switch self {
         case .fn: return "fn (globe)"
@@ -43,10 +39,12 @@ final class KeyMonitor {
     /// ⌃⌥ R: start or stop a meeting recording.
     var onMeetingKey: (() -> Void)?
 
-    private(set) var trigger: TriggerKey = .fn
+    private(set) var activeKey: TriggerKey?
+    var hotkeyConflict: Bool { activeKey == nil }
+    private var selectedKey: TriggerKey = .fn
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var triggerDown = false // tap thread (or main, for ⌥ Space)
+    private var triggerDown = false // main thread only
     private let hotKey = HotKey(id: 1)
     private let handsFreeHotKey = HotKey(id: 2)
     private let meetingHotKey = HotKey(id: 3)
@@ -55,14 +53,17 @@ final class KeyMonitor {
     var pausedUntil: Date?
 
     var isPaused: Bool { (pausedUntil ?? .distantPast) > Date() }
-    var tapRunning: Bool { tap != nil }
+    var tapRunning: Bool {
+        guard let tap, CFMachPortIsValid(tap) else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
 
     static var hasInputMonitoring: Bool { CGPreflightListenEventAccess() }
     @discardableResult static func requestInputMonitoring() -> Bool { CGRequestListenEventAccess() }
 
     init() {
-        hotKey.onPress = { [weak self] in self?.report(true) }
-        hotKey.onRelease = { [weak self] in self?.report(false) }
+        hotKey.onPress = { [weak self] in self?.report(true, from: .optionSpace) }
+        hotKey.onRelease = { [weak self] in self?.report(false, from: .optionSpace) }
         handsFreeHotKey.onPress = { [weak self] in
             guard let self, !self.isPaused else { return }
             let now = ProcessInfo.processInfo.systemUptime
@@ -88,17 +89,26 @@ final class KeyMonitor {
     /// ⇧⌥ Space starts and stops hands-free dictation (Settings → Dictation).
     static var handsFreeShortcutOn: Bool { UserDefaults.standard.bool(forKey: Key.handsFreeShortcut) }
 
-    /// (Re)configures for the chosen key. Returns false if the event tap couldn't be created
-    /// (Input Monitoring not granted yet); the caller retries when the app becomes active.
-    @discardableResult
-    func start(_ key: TriggerKey) -> Bool {
-        trigger = key
-        triggerDown = false
-        if key == .optionSpace {
-            hotKey.register(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
-        } else {
-            hotKey.unregister()
+    /// Don't ask for Input Monitoring on launch. Keep the user's choice while Carbon covers it.
+    func start(_ key: TriggerKey) {
+        selectedKey = key
+        if Self.hasInputMonitoring {
+            if let tap, CFMachPortIsValid(tap) {
+                if !tapRunning { CGEvent.tapEnable(tap: tap, enable: true) }
+            } else {
+                installTap()
+            }
+        } else if let tap {
+            CFMachPortInvalidate(tap)
+            self.tap = nil
+            source = nil
         }
+        let previous = activeKey
+        activeKey = key.active(tapRunning: tapRunning) {
+            hotKey.register(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
+        }
+        if activeKey != .optionSpace { hotKey.unregister() }
+        if previous != activeKey { triggerDown = false }
         if Self.handsFreeShortcutOn {
             handsFreeHotKey.register(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey))
         } else {
@@ -109,9 +119,6 @@ final class KeyMonitor {
         } else {
             meetingHotKey.unregister()
         }
-        // The tap also provides esc and "other key" for every trigger, so create it whenever possible.
-        if tap == nil { installTap() }
-        return key == .optionSpace || tap != nil
     }
 
     private func installTap() {
@@ -125,12 +132,12 @@ final class KeyMonitor {
                                         eventsOfInterest: CGEventMask(mask), callback: callback,
                                         userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
         tap = t
+        CGEvent.tapEnable(tap: t, enable: true)
         let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, t, 0)
         source = src
         // Its own thread, so nothing the app does on the main thread can delay or drop a key event.
         let thread = Thread {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
-            CGEvent.tapEnable(tap: t, enable: true)
             CFRunLoopRun()
         }
         thread.name = "VoiceType key listener"
@@ -140,25 +147,27 @@ final class KeyMonitor {
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            DispatchQueue.main.async { self.start(self.selectedKey) }
             return
         }
         let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
         switch type {
         case .flagsChanged:
-            switch trigger {
-            case .fn where code == kVK_Function:
-                report(event.flags.contains(.maskSecondaryFn))
-            case .rightOption where code == kVK_RightOption:
-                report(event.flags.contains(.maskAlternate))
+            switch code {
+            case kVK_Function:
+                report(event.flags.contains(.maskSecondaryFn), from: .fn)
+            case kVK_RightOption:
+                report(event.flags.contains(.maskAlternate), from: .rightOption)
             default:
                 break
             }
         case .keyDown:
             if code == kVK_Escape {
                 DispatchQueue.main.async { self.onEscape?() }
-            } else if !(trigger == .optionSpace && code == kVK_Space) {
-                DispatchQueue.main.async { self.onOtherKey?() }
+            } else {
+                DispatchQueue.main.async {
+                    if self.activeKey != .optionSpace || code != kVK_Space { self.onOtherKey?() }
+                }
             }
         default:
             break
@@ -166,11 +175,11 @@ final class KeyMonitor {
     }
 
     /// Called on the tap thread (fn, right ⌥) or the main thread (⌥ Space).
-    private func report(_ down: Bool) {
+    private func report(_ down: Bool, from key: TriggerKey) {
         let time = ProcessInfo.processInfo.systemUptime
-        guard down != triggerDown else { return } // ignore repeats
-        triggerDown = down
         DispatchQueue.main.async {
+            guard self.activeKey == key, down != self.triggerDown else { return }
+            self.triggerDown = down
             if self.isPaused { return }
             self.onTrigger?(down, time)
         }
@@ -203,10 +212,16 @@ final class HotKey {
         }, 2, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
-    func register(keyCode: UInt32, modifiers: UInt32) {
-        unregister()
+    // Each HotKey instance has a fixed combination. Do not lose a release on a retry.
+    @discardableResult func register(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        if ref != nil { return true }
+        guard handler != nil else { return false }
         let id = EventHotKeyID(signature: OSType(0x5654_5950), id: self.id) // "VTYP"
-        RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        var registered: EventHotKeyRef?
+        guard RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &registered) == noErr,
+              let registered else { return false }
+        ref = registered
+        return true
     }
 
     func unregister() {

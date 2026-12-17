@@ -21,7 +21,6 @@ enum Key {
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
     static let flowBarIdle = "flow_bar_idle"    // show the idle sliver (off unless turned on in Advanced)
     static let onboardingDone = "onboarding_done"
-    static let onboardingStep = "onboarding_step"  // resume setup after macOS "Quit & Reopen"
     static let meetingShortcut = "meeting_shortcut"          // ⌃⌥R starts and stops a meeting recording (off by default: apps use it)
     static let meetingMaxMinutes = "meeting_max_minutes"     // 30 | 60 | 120 | 180
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep

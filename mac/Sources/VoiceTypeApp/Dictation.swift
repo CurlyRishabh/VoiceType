@@ -12,6 +12,7 @@ final class Dictation {
     enum State { case idle, listening, transcribing, polishing }
 
     struct Target {
+        let testing: Bool
         let appName: String?
         let bundleID: String?
         let category: AppCategory
@@ -92,7 +93,7 @@ final class Dictation {
 
     /// Starts recording (provisionally). Returns false and reports why if it can't.
     @discardableResult
-    func begin() -> Bool {
+    func begin(testing: Bool) -> Bool {
         guard state == .idle, recorder == nil else {
             if recorder == nil { onBusy?() }
             return false
@@ -146,7 +147,7 @@ final class Dictation {
         // take a moment when the app in front is busy.
         let category = AppStyleMap.category(bundleID: front?.bundleIdentifier)
         let ctx = Inserter.focusedContext()
-        target = Target(appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
+        target = Target(testing: testing, appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
                         style: AppSettings.styleChoice(category),
                         startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
         readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
