@@ -89,4 +89,26 @@ struct ModelRootsTests {
         try seed("4")
         #expect(try String(contentsOf: target, encoding: .utf8) == "own")
     }
+
+    @Test func seedReplacesRenamedBundledModelOnly() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
+        let oldBundle = try write(bundle, "whisper/ggml-v1.bin", "v1")
+        let oldUser = user.appendingPathComponent("whisper/ggml-v1.bin")
+        try roots.seedWhisper(build: "1", bundlePath: "/Applications/VoiceType.app")
+        #expect(try String(contentsOf: oldUser, encoding: .utf8) == "v1")
+        try FileManager.default.removeItem(at: oldBundle)
+        try write(bundle, "whisper/ggml-v2.bin", "v2")
+        try roots.seedWhisper(build: "2", bundlePath: "/Applications/VoiceType.app")
+        let newUser = user.appendingPathComponent("whisper/ggml-v2.bin")
+        #expect(!FileManager.default.fileExists(atPath: oldUser.path))
+        #expect(try String(contentsOf: newUser, encoding: .utf8) == "v2")
+        #expect(roots.isBuiltIn(.whisper))
+        try write(user, "whisper/ggml-v2.bin", "custom")
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("whisper/ggml-v2.bin"))
+        try write(bundle, "whisper/ggml-v3.bin", "v3")
+        try roots.seedWhisper(build: "3", bundlePath: "/Applications/VoiceType.app")
+        #expect(try String(contentsOf: newUser, encoding: .utf8) == "custom")
+        #expect(!FileManager.default.fileExists(atPath: user.appendingPathComponent("whisper/ggml-v3.bin").path))
+    }
 }

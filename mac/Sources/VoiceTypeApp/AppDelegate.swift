@@ -254,9 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // Do not switch away from a fallback shortcut before receiving its release.
         guard !dictation.isRecording else { return }
         let running = keys.tapRunning
-        if running != KeyMonitor.hasInputMonitoring || keys.hotkeyConflict || (!running && activeKey != .optionSpace) {
-            applyTrigger()
-        }
+        guard running != KeyMonitor.hasInputMonitoring || keys.hotkeyConflict || (!running && activeKey != .optionSpace) else { return }
+        let before = (activeKey, running)
+        keys.start(TriggerKey.current)
+        if (activeKey, keys.tapRunning) != before { mainModel.refresh += 1 }
     }
 
     private func send(_ event: TriggerGesture.Event) {

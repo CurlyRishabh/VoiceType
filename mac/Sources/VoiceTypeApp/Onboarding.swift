@@ -81,7 +81,7 @@ struct KeyboardSettingRow: View {
         HStack {
             Label(doNothing == true ? "fn is set to Do Nothing" : "Set “Press fn key to” to Do Nothing",
                   systemImage: doNothing == true ? "checkmark.circle.fill" : "keyboard")
-                .foregroundStyle(doNothing == false ? Color.orange : .secondary)
+                .foregroundStyle(doNothing == true ? Color.green : doNothing == false ? Color.orange : .secondary)
             Spacer()
             if doNothing != true { Button("Keyboard Settings…") { FnKeySetting.openKeyboardSettings() } }
         }
@@ -104,6 +104,8 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 17) {
                     if ModelRoots.temporaryLocation(Bundle.main.bundlePath) {
                         Label("Drag VoiceType to Applications (or ~/Applications without admin rights), then open it there so macOS remembers your permissions.", systemImage: "externaldrive.badge.exclamationmark")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12).background(Color.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
                     }
                     Label("Dictate on this Mac", systemImage: "waveform")

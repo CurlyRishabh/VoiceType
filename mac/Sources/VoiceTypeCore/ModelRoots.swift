@@ -94,10 +94,13 @@ public struct ModelRoots: Sendable {
         let existing = ModelLayout.files(folder).filter { ModelLayout.accepts(.whisper, $0.lastPathComponent) }
         if existing.isEmpty {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            try fm.copyItem(at: source, to: target)
-        } else {
-            guard existing.count == 1, let seed = matchingSeed(target), seed.build != build else { return }
             try Self.replace(target, with: source)
+        } else {
+            guard existing.count == 1, let current = existing.first, let seed = matchingSeed(current), seed.build != build else { return }
+            try Self.replace(target, with: source)
+            if current.lastPathComponent.caseInsensitiveCompare(target.lastPathComponent) != .orderedSame {
+                try fm.removeItem(at: current)
+            }
         }
         try JSONEncoder().encode(Seed(target, build: build)).write(to: marker, options: .atomic)
     }
