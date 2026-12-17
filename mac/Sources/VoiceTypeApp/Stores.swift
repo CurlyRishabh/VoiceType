@@ -109,7 +109,7 @@ enum AppSettings {
         if models.isReady(.whisper) {
             let spec = EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
             // The prompt needs whisper.cpp (sherpa-onnx Whisper takes none, and would translate).
-            let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
+            let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
             return meetingHinglish(language) && cpp ? EngineSpec(kind: .hindiEnglish, language: "en") : spec
         }
         if language != "hi", models.isReady(.moonshine) { return EngineSpec(kind: .fastEnglish, language: "en") }
@@ -174,11 +174,10 @@ enum AppSettings {
 
 /// Speech models, in ONE folder shared with Homebrew: `~/Library/Application Support/VoiceType/Models`
 /// (see `SharedModels`). A model the `voicetype-model` cask installed is simply there; Import copies
-/// into the same folder. App updates never touch it. The small Silero VAD ships inside the app.
+/// into the same folder. Never seed or update a model from a mounted or translocated copy.
 final class ModelStore {
-    let root: URL
-    private let bundledVAD: URL? = Bundle.main.resourceURL
-        .flatMap { ModelLayout.vad($0.appendingPathComponent("models/vad", isDirectory: true)) }
+    let roots: ModelRoots
+    static var bundled: URL? { Bundle.main.resourceURL?.appendingPathComponent("models", isDirectory: true) }
 
     /// The real home folder: inside the sandbox, FileManager's home is the app's container.
     static var realHome: URL {
@@ -196,6 +195,7 @@ final class ModelStore {
         let fm = FileManager.default
         let shared = SharedModels.folder(home: Self.realHome)
         let legacy = Self.legacyRoot
+        let root: URL
         try? fm.createDirectory(at: shared, withIntermediateDirectories: true)
         if fm.isWritableFile(atPath: shared.path) {
             if !SharedModels.isSameFolder(shared, legacy) { Self.moveModels(from: legacy, to: shared) }
@@ -205,6 +205,20 @@ final class ModelStore {
             NSLog("VoiceType: %@ not writable, keeping models in the app container", shared.path)
             try? fm.createDirectory(at: legacy, withIntermediateDirectories: true)
             root = legacy
+        }
+        roots = ModelRoots(user: root, bundle: Self.bundled)
+        let whisper = roots.dir(.whisper)
+        if let first = ModelLayout.whisperCpp(whisper), first != ModelLayout.whisperCpp(whisper, checkSize: true) {
+            NSLog("VoiceType: ignoring incomplete user Whisper model")
+        }
+        if roots.bundledWhisper != nil {
+            let info = Bundle.main.infoDictionary
+            let version = info?["CFBundleShortVersionString"] as? String ?? ""
+            let number = info?["CFBundleVersion"] as? String ?? ""
+            let exe = try? Bundle.main.executableURL?.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let build = "\(version)-\(number)-\(exe?.fileSize ?? 0)-\(exe?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+            do { try roots.seedWhisper(build: build, bundlePath: Bundle.main.bundlePath) }
+            catch { NSLog("VoiceType: could not seed the speech model; using the available model") }
         }
         // Keep multi-hundred-MB models out of Time Machine / backups.
         var r = root
@@ -237,23 +251,9 @@ final class ModelStore {
         if leftovers.isEmpty { try? fm.removeItem(at: old) }
     }
 
-    func dir(_ slot: ModelSlot) -> URL { root.appendingPathComponent(slot.rawValue, isDirectory: true) }
-    func isReady(_ slot: ModelSlot) -> Bool {
-        if slot == .whisper, let model = ModelLayout.whisperCpp(dir(.whisper)) {
-            // A known model of the wrong size is a cut-off download or copy: not usable.
-            let bytes = Int64((try? model.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            if !KnownModels.hasExpectedSize(fileName: model.lastPathComponent, bytes: bytes) { return false }
-        }
-        return ModelLayout.isComplete(root, slot) || (slot == .vad && bundledVAD != nil)
-    }
-    var vadFile: URL? { ModelLayout.vad(dir(.vad)) ?? bundledVAD }
-    var isVADBuiltIn: Bool { ModelLayout.vad(dir(.vad)) == nil && bundledVAD != nil }
-
-    func files(_ slot: ModelSlot) -> [URL] {
-        let imported = ((try? FileManager.default.contentsOfDirectory(at: dir(slot), includingPropertiesForKeys: [.fileSizeKey])) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
-        if slot == .vad, imported.isEmpty, let b = bundledVAD { return [b] }
-        return imported
-    }
+    func isReady(_ slot: ModelSlot) -> Bool { roots.isReady(slot) }
+    var vadFile: URL? { roots.vad }
+    func files(_ slot: ModelSlot) -> [URL] { roots.files(slot) }
 
     func size(_ slot: ModelSlot) -> Int64 {
         files(slot).reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
@@ -266,28 +266,37 @@ final class ModelStore {
     }
 
     func importFile(_ file: URL) -> String {
-        let fm = FileManager.default
         let name = file.lastPathComponent
         let slot: ModelSlot
         if ModelLayout.accepts(.whisper, name) && file.pathExtension.lowercased() == "bin" { slot = .whisper }
         else if name.lowercased().contains("vad") && file.pathExtension.lowercased() == "onnx" { slot = .vad }
         else { return "\(name) isn't a VoiceType model. Choose \(KnownModels.recommended.fileName) (or a models folder)." }
         if let problem = verify(file) { return problem }
-        let dest = dir(slot)
-        try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
-        if slot == .whisper { // the newest whisper.cpp model replaces any older one
-            for old in files(.whisper) where old.pathExtension.lowercased() == "bin" { try? fm.removeItem(at: old) }
-        }
-        let to = dest.appendingPathComponent(name)
-        try? fm.removeItem(at: to)
-        do { try fm.copyItem(at: file, to: to) } catch { return "\(slot.title): \(error.localizedDescription)" }
+        do { try install(file, in: slot) } catch { return "\(slot.title): \(error.localizedDescription)" }
         return "\(slot.title): \(isReady(slot) ? "Ready" : "incomplete")"
+    }
+
+    private func install(_ file: URL, in slot: ModelSlot) throws {
+        let fm = FileManager.default
+        let dest = roots.dir(slot)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        let target = dest.appendingPathComponent(file.lastPathComponent)
+        try ModelRoots.replace(target, with: file)
+        guard slot == .whisper else { return }
+        try roots.clearSeed()
+        // Only remove old user binaries, never the resolved bundle fallback.
+        if file.pathExtension.lowercased() == "bin" {
+            for old in ModelLayout.files(dest) where old.pathExtension.lowercased() == "bin"
+                && ModelLayout.accepts(slot, old.lastPathComponent) && old.lastPathComponent != target.lastPathComponent {
+                try fm.removeItem(at: old)
+            }
+        }
     }
 
     /// Size + SHA-256 check for model files VoiceType knows by name.
     private func verify(_ file: URL) -> String? {
         let bytes = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        return KnownModels.problem(fileName: file.lastPathComponent, bytes: bytes) { Self.sha256(file) }
+        return KnownModels.problem(fileName: file.lastPathComponent.lowercased(), bytes: bytes) { Self.sha256(file) }
     }
 
     private static func sha256(_ file: URL) -> String? {
@@ -315,15 +324,13 @@ final class ModelStore {
         }
         if sources.isEmpty { return "No model files found in \(folder.lastPathComponent). Pick the `models` folder (with vad/, moonshine/, whisper/ inside)." }
         for (slot, src) in sources {
-            let dest = dir(slot)
-            try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
-            let items = (try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)) ?? []
+            let items = ModelLayout.files(src)
+            let preferred = ModelLayout.whisperCpp(src, checkSize: true) ?? ModelLayout.whisperCpp(src)
             var copied = 0
-            for item in items where !item.hasDirectoryPath && ModelLayout.accepts(slot, item.lastPathComponent) {
+            for item in items where ModelLayout.accepts(slot, item.lastPathComponent) {
+                if slot == .whisper, item.pathExtension.lowercased() == "bin", item != preferred { continue }
                 if let problem = verify(item) { report.append(problem); continue }
-                let to = dest.appendingPathComponent(item.lastPathComponent)
-                try? fm.removeItem(at: to)
-                do { try fm.copyItem(at: item, to: to); copied += 1 } catch { report.append("\(slot.title): \(error.localizedDescription)") }
+                do { try install(item, in: slot); copied += 1 } catch { report.append("\(slot.title): \(error.localizedDescription)") }
             }
             report.append("\(slot.title): \(copied) file(s) — \(isReady(slot) ? "Ready" : "incomplete")")
         }

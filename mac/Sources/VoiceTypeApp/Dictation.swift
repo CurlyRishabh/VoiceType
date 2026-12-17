@@ -76,7 +76,7 @@ final class Dictation {
     /// Decode chunks for the current engine (the sherpa-onnx Whisper token workaround is skipped for whisper.cpp).
     private func plan(_ samples: [Float], _ segments: [Segment]?) -> [[Float]] {
         let whisper = spec.kind == .hindiEnglish
-        let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
+        let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
         return DecodePlan.chunks(samples: samples, segments: segments, whisper: whisper, language: spec.language, tokenBudget: !cpp)
     }
 

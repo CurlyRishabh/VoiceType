@@ -65,18 +65,18 @@ extension SpeechRecognizing {
 }
 
 enum Recognizers {
-    /// Hindi + English uses whisper.cpp (Metal GPU) when a `ggml-*.bin` model is imported, otherwise
+    /// Hindi + English uses whisper.cpp (Metal GPU) when a `ggml-*.bin` model is available, otherwise
     /// sherpa-onnx Whisper. Fast English is always sherpa-onnx Moonshine.
-    static func make(_ spec: EngineSpec, modelsRoot: URL) throws -> SpeechRecognizing {
-        if let model = whisperCppModel(spec, modelsRoot: modelsRoot) {
+    static func make(_ spec: EngineSpec, roots: ModelRoots) throws -> SpeechRecognizing {
+        if let model = whisperCppModel(spec, roots: roots) {
             return try WhisperCppRecognizer(spec: spec, model: model)
         }
-        return try SherpaRecognizer(spec: spec, modelsRoot: modelsRoot)
+        return try SherpaRecognizer(spec: spec, roots: roots)
     }
 
-    static func whisperCppModel(_ spec: EngineSpec, modelsRoot: URL) -> URL? {
+    static func whisperCppModel(_ spec: EngineSpec, roots: ModelRoots) -> URL? {
         guard spec.kind == .hindiEnglish else { return nil }
-        return ModelLayout.whisperCpp(modelsRoot.appendingPathComponent(ModelSlot.whisper.rawValue))
+        return roots.whisperCpp
     }
 }
 
@@ -86,7 +86,7 @@ final class SherpaRecognizer: SpeechRecognizing {
     private let recognizer: OpaquePointer
     var name: String { spec.kind == .fastEnglish ? "moonshine" : "whisper-onnx" }
 
-    init(spec: EngineSpec, modelsRoot: URL) throws {
+    init(spec: EngineSpec, roots: ModelRoots) throws {
         self.spec = spec
         let s = CStrings()
         var config = SherpaOnnxOfflineRecognizerConfig()
@@ -98,7 +98,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 
         switch spec.kind {
         case .fastEnglish:
-            guard let f = ModelLayout.moonshine(modelsRoot.appendingPathComponent(ModelSlot.moonshine.rawValue)) else {
+            guard let f = roots.moonshine else {
                 throw EngineError("Fast English model not imported (Settings → Models).")
             }
             config.model_config.tokens = s(f.tokens)
@@ -114,7 +114,7 @@ final class SherpaRecognizer: SpeechRecognizing {
             case .whisper: break
             }
         case .hindiEnglish:
-            guard let f = ModelLayout.whisper(modelsRoot.appendingPathComponent(ModelSlot.whisper.rawValue)),
+            guard let f = roots.whisperONNX,
                   case let .whisper(enc, dec) = f.kind else {
                 throw EngineError("Hindi + English model not imported (Settings → Models).")
             }

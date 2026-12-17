@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Builds VoiceType.app (ad-hoc signed, App Sandbox, no network entitlement) and VoiceType.dmg.
-# Usage: scripts/build-dmg.sh            (from the mac/ folder or anywhere)
+# Builds VoiceType.app (ad-hoc signed, App Sandbox, no network entitlement) and both disk images.
+# Usage: scripts/build-dmg.sh [--lite-only]
 set -euo pipefail
 
+if [[ $# -gt 1 || ( $# == 1 && "$1" != --lite-only ) ]]; then
+  echo "Usage: $0 [--lite-only]" >&2; exit 2
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT="$ROOT/build"
@@ -49,7 +52,7 @@ ditto --arch arm64 vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framewo
 rm -rf "$WFW/Headers" "$WFW/Modules" "$WFW/Versions/A/Headers" "$WFW/Versions/A/Modules"
 strip -x "$WFW/Versions/A/whisper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-# Silero VAD ships in the app (0.6 MB), so users only import the speech model.
+# Silero VAD ships in the app (0.6 MB), in both editions.
 mkdir -p "$APP/Contents/Resources/models/vad"
 cp vendor/silero_vad.onnx "$APP/Contents/Resources/models/vad/"
 # Speaker models (about 17 MB) for telling the other people on a call apart.
@@ -74,25 +77,35 @@ security find-identity -p codesigning | grep -qF "\"$SIGN_ID\"" || SIGN_ID="-"
 echo "==> signing ($([[ $SIGN_ID == "-" ]] && echo "ad-hoc: permissions reset on every build" || echo "$SIGN_ID")) with sandbox entitlements"
 codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/"*.dylib
 codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/whisper.framework"
-codesign --force --sign "$SIGN_ID" --entitlements Resources/VoiceType.entitlements "$APP"
-codesign --verify --deep --strict "$APP"
+package() {
+  local image="$OUT/$1" format="$2" stage="$OUT/dmg"
+  echo "==> $1: signing and checking privacy"
+  codesign --force --sign "$SIGN_ID" --entitlements Resources/VoiceType.entitlements "$APP"
+  codesign --verify --deep --strict "$APP"
+  local ent
+  ent="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
+  if ! tr -d '[:space:]' <<<"$ent" | grep -Fq '<key>com.apple.security.app-sandbox</key><true/>'; then
+    echo "PRIVACY: sandbox entitlement missing or disabled" >&2; exit 1
+  fi
+  if grep -Fq "com.apple.security.network" <<<"$ent"; then echo "PRIVACY: network entitlement present!" >&2; exit 1; fi
+  echo "    App Sandbox: ON · network entitlements: NONE"
 
-echo "==> privacy check"
-ENT="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
-grep -q "com.apple.security.app-sandbox" <<<"$ENT" || { echo "PRIVACY: sandbox entitlement missing" >&2; exit 1; }
-if grep -q "com.apple.security.network" <<<"$ENT"; then echo "PRIVACY: network entitlement present!" >&2; exit 1; fi
-echo "    App Sandbox: ON · network entitlements: NONE · entitlements:"
-codesign -d --entitlements - "$APP" 2>/dev/null | grep -oE "com\.apple\.security\.[a-z.-]+" | sed 's/^/      /'
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  cp -R "$APP" "$stage/"
+  ln -s /Applications "$stage/Applications"
+  cp README.md "$stage/Read Me.md"
+  hdiutil create -volname "VoiceType" -srcfolder "$stage" -ov -format "$format" "$image" >/dev/null
+  rm -rf "$stage"
+  echo "==> done: $image ($(stat -f %z "$image") bytes)"
+}
 
-echo "==> disk image"
-STAGE="$OUT/dmg"
-rm -rf "$STAGE" "$OUT/VoiceType.dmg"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
-cp README.md "$STAGE/Read Me.md"
-# The notices are in the app (Contents/Resources, Settings → Open-source licences); not again here.
-# LZMA (ULMO, macOS 10.15+): smaller than zlib (UDZO); with stripped libs and fp16 speaker weights, ~22 MB.
-hdiutil create -volname "VoiceType" -srcfolder "$STAGE" -ov -format ULMO "$OUT/VoiceType.dmg" >/dev/null
-rm -rf "$STAGE" "$ICONSET" "$OUT/icon1024.png"
-echo "==> done: $OUT/VoiceType.dmg ($(du -h "$OUT/VoiceType.dmg" | cut -f1))"
+rm -rf "$ICONSET" "$OUT/icon1024.png"
+# LZMA for the small app. LZFSE opens much faster for the already quantised Whisper weights.
+time package VoiceType-lite.dmg ULMO
+if [[ ${1:-} != --lite-only ]]; then
+  scripts/fetch-whisper-model.sh
+  mkdir -p "$APP/Contents/Resources/models/whisper"
+  cp vendor/whisper/ggml-large-v3-turbo-q5_0.bin "$APP/Contents/Resources/models/whisper/"
+  time package VoiceType.dmg ULFO
+fi

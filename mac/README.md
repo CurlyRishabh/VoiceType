@@ -10,31 +10,25 @@ the Android app), and optional AI polish with Apple's **on-device** model. The a
 
 Needs an Apple-silicon Mac (M1 or newer) on macOS 15+.
 
-1. **Install:** `brew install --cask curlyrishabh/tap/voicetype` (installs the speech model as well),
-   or open `VoiceType.dmg` and drag **VoiceType** into **Applications**.
-2. **Open it** from Applications. It lives in the menu bar (🎙 icon), with no Dock icon.
-   This is an ad-hoc-signed build: the first time, macOS says it can't verify the developer. Go to
-   **System Settings → Privacy & Security → Open Anyway**.
-3. **The Setup window** walks you through the rest:
-   * **Languages**: tick the ones you dictate in: English, हिंदी (Hindi), or both for Hinglish.
-     With Hindi you also pick Latin ("kal meeting hai") or Devanagari ("कल मीटिंग है") output, or
-     turn on **Translate to English** (Settings, or the menu bar) to have Hindi and Hinglish typed
-     as English ("there is a meeting tomorrow"). English is always typed as English.
-   * **Microphone**: click *Allow microphone* and choose **Allow** in the macOS dialog.
-   * **Accessibility (auto-paste)** and **Input Monitoring** (for the fn key): click *Allow*. macOS
-     adds VoiceType to the list in Privacy & Security and offers to open it; just **switch VoiceType
-     on**, there's no need to add it with +. Also set "Press 🌐 key to" to **Do Nothing** (or pick
-     ⌥ Space, which needs no Input Monitoring). If macOS asks to *Quit & Reopen* VoiceType, do;
-     setup carries on where it was.
-   * **Speech model**: already done if you installed with Homebrew. Otherwise click **Download**
-     (your browser downloads one 548 MB file), then **Import…** and choose
-     `ggml-large-v3-turbo-q5_0.bin` in Downloads. VoiceType checks its size and SHA-256, copies it
-     into its models folder, and you can delete the download.
+| Download | Size | Speech model |
+|---|---|---|
+| [VoiceType.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (default) | ~561 MB | Full offline app with Whisper built in. |
+| [VoiceType-lite.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) | ~22 MB | App only. Reuse an installed model or import one. |
+| `brew install --cask curlyrishabh/tap/voicetype` | Lite + 574 MB once | Homebrew installs Whisper separately. |
 
-That's the only download: the voice-activity model ships inside the app, and Whisper is the default
-engine for English and Hindi. The model lives in **`~/Library/Application Support/VoiceType/Models`**,
-the same folder whether Homebrew or Import put it there, so updating VoiceType never downloads or
-imports it again. (Models imported by version 1.0 are moved there on first launch.)
+1. Drag VoiceType from the disk image to **Applications**. On a company Mac without admin rights, use `~/Applications`.
+2. Open the installed copy, not the disk image. If macOS cannot verify the developer, use **System Settings → Privacy & Security → Open Anyway**.
+3. In Setup, choose English, हिंदी or Both. For Hindi, select Latin or Devanagari. Allow the microphone.
+4. Only if Setup shows a missing model, click **Download** in your browser and **Import…** the downloaded `ggml-large-v3-turbo-q5_0.bin` (574 MB).
+5. Hold the key shown in Setup to try dictation. **fn** is the default. Before Input Monitoring, VoiceType tries **⌥ Space** instead.
+   If another app owns that shortcut, release it there or enable Input Monitoring for **fn** or **Right ⌥**.
+   Setup displays the result directly. Outside Setup, allow Accessibility for auto-paste or press **⌘V** yourself.
+
+The installed full app seeds `~/Library/Application Support/VoiceType/Models` on first launch when the Whisper folder has no model.
+On the same APFS volume, the copy can share disk blocks. Later Lite updates reuse it.
+To switch to Homebrew, move the full app out of Applications first. Run
+`brew install --cask --adopt curlyrishabh/tap/voicetype` to adopt an identical model. Back up custom models before switching.
+In Settings → Speech model, use **Change…** to import a different model or **Use built-in model** to remove the override.
 
 > Rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps. If dictation
 > stops pasting after an update, remove VoiceType from Privacy & Security → Accessibility and add it again.
@@ -45,7 +39,7 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
 |---|---|
 | **Hold fn** and talk | Records while you hold, through pauses. Release and the text is typed. |
 | **Double-tap fn** | Hands-free: keeps listening until you **tap fn** again (or click ■ on the flow bar). A double-tap can be as slow as your double-click speed (System Settings → Mouse/Trackpad). |
-| **⇧⌥ Space** | Also hands-free: press once to start, again to finish. Needs no permission. Pressed while holding fn, it keeps the recording going after you let go. Turn it off in Settings → Dictation. |
+| **⇧⌥ Space** | Also hands-free: press once to start, again to finish. Needs no permission. Pressed while holding fn, it keeps the recording going after you let go. Off by default. Enable it in Settings → Dictation. |
 | **esc** (or ✕) | Cancels; nothing is typed. |
 | **fn + another key** | Works as normal (fn+arrows, F-keys); dictation ignores it. |
 | **⌃⌥R** | Starts or stops a [meeting recording](#meeting-transcription). Off by default (other apps use ⌃⌥R, e.g. Run… in JetBrains IDEs): turn it on in Settings → Meetings. |
@@ -194,13 +188,13 @@ The same files as the phone (`voiceapk/models`):
 | `moonshine/` | `preprocess.onnx`, `encode.int8.onnx`, `uncached_decode.int8.onnx`, `cached_decode.int8.onnx`, `tokens.txt` | Fast English (RTF ≈ 0.01 on Apple silicon) |
 | `whisper/` | `small-encoder.int8.onnx`, `small-decoder.int8.onnx`, `small-tokens.txt` | Hindi + English |
 
-**Default: whisper.cpp on the GPU.** The Setup's **Download** button fetches
-**`ggml-large-v3-turbo-q5_0.bin`** (548 MB) from this project's
+**Default: whisper.cpp on the GPU.** The full app includes Whisper. **Download** opens your browser for
+**`ggml-large-v3-turbo-q5_0.bin`** (574 MB) from this project's
 [`models-v1` release](https://github.com/CurlyRishabh/VoiceType/releases/tag/models-v1), the file
 Homebrew's `voicetype-model` cask installs too
 (SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`, checked on import).
 Any other whisper.cpp `ggml-*.bin` can be imported the same way; the newest import replaces the old
-one. Older setups keep working: the sherpa-onnx Whisper ONNX files and Moonshine can still be
+one. A valid installed binary takes priority over the bundled binary, then VoiceType tries ONNX. Older setups keep working: the sherpa-onnx Whisper ONNX files and Moonshine can still be
 imported as a folder (with `vad/`, `moonshine/`, `whisper/` inside), and if only Moonshine is
 present, English falls back to it.
 
@@ -256,7 +250,8 @@ Needs the Xcode Command Line Tools (`xcode-select --install`). Full Xcode isn't 
 ```bash
 cd mac
 scripts/build-dmg.sh      # fetches sherpa-onnx + whisper.cpp (checksum-verified), runs unit tests, builds,
-                          # signs ad-hoc with the sandbox entitlements, verifies them, makes the DMG
+                          # signs ad-hoc with the sandbox entitlements, verifies them, makes both DMGs
+scripts/build-dmg.sh --lite-only  # skip the Whisper weights and full image
 open build/VoiceType.dmg
 ```
 
@@ -316,7 +311,7 @@ figures; compare engines with each other. Downloads and results live in `bench-d
 * **whisper.cpp** is the prebuilt `whisper.xcframework` from the official release (build b5454 =
   v1.9.5), pinned by SHA-256 in `scripts/fetch-whisper-cpp.sh`. Only its Apple-silicon slice is
   bundled. It runs inside the same sandbox with no network entitlement.
-* The hot key uses Carbon `RegisterEventHotKey` (no Input Monitoring permission needed). ⌥ Space
+* The fn and Right ⌥ keys use Input Monitoring. The ⌥ Space shortcut uses Carbon `RegisterEventHotKey` (no Input Monitoring permission needed). ⌥ Space
   normally types a non-breaking space; pick another shortcut if you need that.
 * Clipboard: the pasted text is marked *transient/concealed* so clipboard managers ignore it, and your
   previous clipboard is restored half a second later.

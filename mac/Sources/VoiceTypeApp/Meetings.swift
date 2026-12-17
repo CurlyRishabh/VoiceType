@@ -418,7 +418,7 @@ final class MeetingController: ObservableObject {
     private func config(_ folder: URL, _ spec: EngineSpec, _ vad: URL, language: String) -> MeetingPipeline.Config {
         let dictionary = AppSettings.dictionary
         let script = OutputScript(rawValue: UserDefaults.standard.string(forKey: Key.script) ?? "") ?? .latin
-        let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
+        let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
         let prompt = WhisperPrompt.meeting(dictionary.entries.map(\.to), hinglish: cpp && spec.language == "en" && AppSettings.meetingHinglish(language))
         return MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt,
                                       cleanup: MeetingCleanup(script: script, dictionary: dictionary), vadModel: vad,
@@ -426,7 +426,7 @@ final class MeetingController: ObservableObject {
     }
 
     static func modelName(_ spec: EngineSpec, _ models: ModelStore) -> String {
-        if let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) { return "whisper.cpp " + ModelLayout.whisperCppName(cpp) }
+        if let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) { return "whisper.cpp " + ModelLayout.whisperCppName(cpp) }
         return spec.kind == .fastEnglish ? "moonshine" : "whisper-onnx"
     }
 

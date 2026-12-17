@@ -26,10 +26,11 @@ INCLUDED IN THIS APP (Contents/Frameworks)
     ONNX Runtime's own third-party notices are reproduced in full at the end of
     this file.
 
-NOT INCLUDED: MODELS YOU IMPORT
+SPEECH MODELS
 
-The speech models are downloaded and imported separately and are not part of
-this app or disk image. For reference, the recommended ones are:
+Both editions include Silero VAD. The full app also includes Whisper
+large-v3-turbo (ggml-large-v3-turbo-q5_0.bin, MIT). The Lite app can import
+it separately. Moonshine and other Whisper variants are optional imports.
 
   Moonshine Base English    MIT            Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI)
   Whisper small / turbo     MIT            Copyright (c) 2022 OpenAI
@@ -380,7 +381,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-MIT License: Whisper (for reference; models are imported separately)
+MIT License: Whisper (included in the full app; separate import in Lite)
 ==============================================================================
 
 MIT License
@@ -406,7 +407,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-MIT License: Silero VAD (for reference; models are imported separately)
+MIT License: Silero VAD (included in both editions)
 ==============================================================================
 
 MIT License

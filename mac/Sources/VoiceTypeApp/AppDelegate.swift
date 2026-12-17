@@ -6,10 +6,11 @@ import VoiceTypeCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let models = ModelStore()
+    private let modelChanges = DispatchQueue(label: "VoiceType.modelChanges", qos: .userInitiated)
     let history = HistoryStore()
     let scratchpad = ScratchpadStore()
     let polisher = AppleIntelligencePolisher()
-    lazy var speech = SpeechHost(modelsRoot: models.root)
+    lazy var speech = SpeechHost(roots: models.roots)
     lazy var dictation = Dictation(models: models, speech: speech, polisher: polisher, history: history)
     let meetingStore = MeetingStore()
     lazy var meetings = MeetingController(models: models, speech: speech, store: meetingStore)
@@ -1035,10 +1036,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         panel.directoryURL = ModelStore.realHome.appendingPathComponent("Downloads", isDirectory: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         completion("Checking and copying the model…")
-        speech.release()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let report = self.models.importItem(url)
+        changeModel({ self.models.importItem(url) }, completion: completion)
+    }
+
+    func changeModel(_ change: @escaping () throws -> String, completion: @escaping (String) -> Void) {
+        modelChanges.async {
+            let report: String
+            do { report = try change() } catch { report = error.localizedDescription }
             DispatchQueue.main.async {
+                self.speech.release()
                 completion(report)
                 self.dictation.warmUp()
             }

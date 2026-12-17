@@ -6,7 +6,7 @@ import VoiceTypeCore
 /// or memory-pressure release can never free a model in the middle of a decode.
 final class SpeechHost {
     private let queue = DispatchQueue(label: "speech-engine", qos: .userInitiated)
-    private let modelsRoot: URL
+    private let roots: ModelRoots
     private let idleRelease: TimeInterval = 5 * 60
     private var engine: SpeechRecognizing?
     private var idleItem: DispatchWorkItem?
@@ -29,8 +29,8 @@ final class SpeechHost {
     /// meeting being finished stays "transcribing" on disk and the next launch transcribes it.
     private var closing = false
 
-    init(modelsRoot: URL) {
-        self.modelsRoot = modelsRoot
+    init(roots: ModelRoots) {
+        self.roots = roots
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: queue)
         source.setEventHandler { [weak self] in
             guard let self else { return }
@@ -162,7 +162,7 @@ final class SpeechHost {
         loadedSpec = nil
         loadedName = nil
         let start = DispatchTime.now()
-        let loaded = try Recognizers.make(spec, modelsRoot: modelsRoot)
+        let loaded = try Recognizers.make(spec, roots: roots)
         engine = loaded
         loadedSpec = spec
         loadedName = loaded.name

@@ -35,13 +35,15 @@ These links always point to the newest version:
 | | Download | Then |
 |---|---|---|
 | **Android** (12+, arm64) | [**VoiceType.apk**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.apk) (~58 MB) | Open it on the phone and allow "Install unknown apps", or `adb install VoiceType.apk`. Then follow §5. |
-| **macOS** (15+, Apple silicon) | `brew install --cask curlyrishabh/tap/voicetype` or [**VoiceType.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (~22 MB) | Homebrew also installs the speech model (548 MB). With the DMG, VoiceType's Setup window has a **Download** button for it and an **Import** button. See [`mac/README.md`](mac/README.md). |
+| **macOS** (15+, Apple silicon) | [**VoiceType.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (~561 MB, default) | Full offline app, including Whisper (574 MB). No model download or import needed. |
+| **macOS Lite** | [**VoiceType-lite.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) (~22 MB) | App only. Reuse your installed speech model or choose **Download** and **Import…** in Setup. |
+| **Homebrew** | `brew install --cask curlyrishabh/tap/voicetype` | Installs Lite and the same Whisper model separately. See [Mac instructions](mac/README.md). |
 | **Speech models** (Android) | [**VoiceTypeModels.zip**](https://github.com/CurlyRishabh/VoiceType/releases/download/models-v1/VoiceTypeModels.zip) (~660 MB) | Unzip, then import the folders in the app (§4). Contains Silero VAD, Moonshine (English) and Whisper small (Hindi + English). The Mac doesn't need this. |
 
 The apps aren't from an app store, so you'll see an expected warning the first time:
 
 * **Mac:** the app is ad-hoc signed, not notarized. If macOS says it can't verify the developer, go
-  to **System Settings → Privacy & Security → Open Anyway**, or right-click the app → **Open**.
+  to **System Settings → Privacy & Security → Open Anyway**.
 * **Android:** sideloaded APKs land behind Android 13+'s "restricted settings" for Accessibility.
   See step 6 in §5 for how to allow it.
 
@@ -52,7 +54,7 @@ You can also build both apps yourself from source (below) instead of downloading
 | App | What you get | How to build it | Docs |
 |---|---|---|---|
 | **Android** (`.apk`) | Voice keyboard + floating mic bubble that types into any app | `./gradlew assembleRelease` → `app/build/outputs/apk/release/app-release.apk` | This file, §1–§10 below |
-| **macOS** (`.dmg`) | Menu-bar app: press **⌥ Space**, speak, and the text is pasted into the focused app. Also records and transcribes meetings on the Mac (your mic is "Me", other apps' sound is "Others") | `mac/scripts/build-dmg.sh` → `mac/build/VoiceType.dmg` | [`mac/README.md`](mac/README.md) |
+| **macOS** (`.dmg`) | Menu-bar app: hold **fn**, speak, and the text is pasted into the focused app. Also records and transcribes meetings on the Mac (your mic is "Me", other apps' sound is "Others") | `mac/scripts/build-dmg.sh` → `mac/build/VoiceType.dmg` + `VoiceType-lite.dmg` | [`mac/README.md`](mac/README.md) |
 
 The built `.apk` / `.dmg` files and the speech models aren't committed to git (they're large).
 Download them from the [Releases page](#download), or build the apps from source and fetch the
@@ -63,9 +65,11 @@ models yourself (§4).
 
 ### Quick start
 
-**Mac:** `brew install --cask curlyrishabh/tap/voicetype` (it installs the speech model too), open
-VoiceType and follow its Setup window to allow the permissions. With [the DMG](#download) instead,
-the Setup window also has you **Download** and **Import** the speech model once. Hold **fn** and talk.
+**Mac:** Drag VoiceType from [the full DMG](#download) to Applications, or `~/Applications` without admin rights on a company Mac.
+Open the installed copy and allow the microphone. Hold **fn** to talk, or **⌥ Space** while Input Monitoring is off (if available).
+**⇧⌥ Space** is off by default. Without Accessibility, paste with **⌘V** in other apps.
+To switch to Homebrew, first move the full app out of Applications, then run
+`brew install --cask --adopt curlyrishabh/tap/voicetype` to reuse an identical installed model.
 
 **Android:**
 
@@ -342,7 +346,7 @@ benchmark** runs every imported engine on the same clip. Logs: `adb logcat -s Sp
 
 VoiceType's own code is released under the [MIT License](LICENSE).
 
-The speech models and libraries it uses are downloaded separately and keep their own licenses:
+The speech models and libraries it uses keep their own licenses:
 sherpa-onnx, LiteRT-LM and AndroidX (Apache-2.0); Moonshine, Whisper and Silero VAD (MIT);
 Qwen2.5 (Apache-2.0); Gemma (the [Gemma Terms of Use](https://ai.google.dev/gemma/terms)). Wispr Flow
 is a trademark of its owner; VoiceType isn't affiliated with it.

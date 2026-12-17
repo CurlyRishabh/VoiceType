@@ -1,0 +1,92 @@
+import Foundation
+import Testing
+@testable import VoiceTypeCore
+
+struct ModelRootsTests {
+    private let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    private func canonical(_ file: URL?) -> String? { file?.resolvingSymlinksInPath().path }
+    private var user: URL { base.appendingPathComponent("user") }
+    private var bundle: URL { base.appendingPathComponent("bundle") }
+    private var roots: ModelRoots { ModelRoots(user: user, bundle: bundle) }
+
+    @discardableResult private func write(_ root: URL, _ path: String, _ text: String = "x") throws -> URL {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file, options: .atomic)
+        return file
+    }
+
+    @Test func liveResolutionAndReset() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let models = roots
+        let builtIn = try write(bundle, "whisper/ggml-default.bin")
+        try write(user, "whisper/.seeded-from-bundle")
+        try write(user, "whisper/.ggml-turbo.bin")
+        try write(user, "whisper/.encoder.onnx")
+        try write(user, "whisper/decoder.onnx")
+        try write(user, "whisper/tokens.txt")
+        try write(user, "whisper/" + KnownModels.recommended.fileName)
+        let explicit = ModelRoots(user: user)
+        #expect(!explicit.isReady(.whisper))
+        #expect(models.files(.whisper).map { canonical($0) } == [canonical(builtIn)])
+        try write(user, "whisper/encoder.onnx")
+        #expect(explicit.isReady(.whisper))
+        #expect(canonical(models.whisperCpp) == canonical(builtIn))
+        let custom = try write(user, "whisper/ggml-custom.bin")
+        #expect(canonical(models.whisperCpp) == canonical(custom))
+        #expect(!models.isBuiltIn(.whisper))
+        try models.useBuiltInModel()
+        #expect(canonical(models.whisperCpp) == canonical(builtIn))
+        #expect(models.isBuiltIn(.whisper))
+        #expect(!FileManager.default.fileExists(atPath: models.dir(.whisper).appendingPathComponent(".seeded-from-bundle").path))
+    }
+
+    @Test func slotsDoNotMixRoots() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        try write(user, "vad/.bad.onnx")
+        try write(bundle, "vad/vad.onnx")
+        try write(bundle, "moonshine/encoder_model.ort")
+        try write(bundle, "moonshine/decoder_model_merged.ort")
+        try write(user, "moonshine/tokens.txt")
+        #expect(!roots.isReady(.moonshine))
+        try write(bundle, "moonshine/tokens.txt")
+        #expect(roots.isBuiltIn(.moonshine))
+        #expect(roots.isBuiltIn(.vad))
+        let vad = try write(user, "vad/custom.onnx")
+        #expect(canonical(roots.vad) == canonical(vad))
+        try write(user, "moonshine/encoder_model.ort")
+        try write(user, "moonshine/decoder_model_merged.ort")
+        #expect(!roots.isBuiltIn(.moonshine))
+    }
+
+    @Test func seedOnceUpdateAndProtectManualReplacement() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let path = "whisper/ggml-default.bin"
+        try write(bundle, path, "one")
+        try write(user, "whisper/.hidden.bin")
+        let target = user.appendingPathComponent(path)
+        let lite = ModelRoots(user: user)
+        for location in ["/Volumes/VoiceType/VoiceType.app", "/private/tmp/AppTranslocation/uuid/VoiceType.app"] {
+            try roots.seedWhisper(build: "1", bundlePath: location)
+            #expect(!lite.isReady(.whisper))
+        }
+        func seed(_ build: String) throws { try roots.seedWhisper(build: build, bundlePath: "/Applications/VoiceType.app") }
+        try seed("1")
+        #expect(canonical(lite.whisperCpp) == canonical(target))
+        #expect(roots.isBuiltIn(.whisper))
+        #expect(roots.files(.whisper).map { canonical($0) } == [canonical(target)])
+        try write(bundle, path, "two")
+        try seed("1")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "one")
+        try seed("2")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "two")
+        #expect(roots.isBuiltIn(.whisper))
+        try write(user, path, "own")
+        try seed("3")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "own")
+        #expect(!roots.isBuiltIn(.whisper))
+        try roots.clearSeed()
+        try seed("4")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "own")
+    }
+}

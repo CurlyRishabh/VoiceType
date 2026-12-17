@@ -347,10 +347,16 @@ enum SpeechModelInfo {
         AppSettings.engineSpec(app.models).kind == .fastEnglish ? .moonshine : .whisper
     }
 
+    static func status(_ app: AppDelegate, _ slot: ModelSlot) -> String {
+        guard app.models.isReady(slot) else { return "Missing" }
+        let source = app.models.roots.isBuiltIn(slot) ? "Built in" : "Installed"
+        return source + " · " + ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file)
+    }
+
     static func name(_ app: AppDelegate) -> String {
         let spec = AppSettings.engineSpec(app.models)
         guard spec.kind == .hindiEnglish else { return "Moonshine Base" }
-        if let cpp = Recognizers.whisperCppModel(spec, modelsRoot: app.models.root) {
+        if let cpp = Recognizers.whisperCppModel(spec, roots: app.models.roots) {
             // "large-v3-turbo-q5_0" -> "large-v3-turbo": the quantisation suffix is noise here.
             return "Whisper " + ModelLayout.whisperCppName(cpp).replacingOccurrences(of: "-q[0-9]+_[0-9a-z]+$", with: "", options: .regularExpression)
         }
@@ -831,7 +837,7 @@ struct SettingsPane: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Speech model")
-                        Text(modelReady ? "\(SpeechModelInfo.name(app)) · \(ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file))" : "Not imported")
+                        Text(modelReady ? "\(SpeechModelInfo.name(app)) · \(SpeechModelInfo.status(app, slot))" : "Not imported")
                             .font(.caption).foregroundColor(modelReady ? .secondary : .orange)
                     }
                     Spacer()
@@ -840,6 +846,20 @@ struct SettingsPane: View {
                         Button("Import model…") { app.importModels { model.importReport = $0; model.refresh += 1 } }
                     }
                     .fixedSize()
+                }
+                if app.models.roots.bundledWhisper != nil && !app.models.roots.isBuiltIn(.whisper) {
+                    Button("Use built-in model") {
+                        let alert = NSAlert()
+                        alert.messageText = "Remove installed Whisper models?"
+                        alert.informativeText = "This removes Whisper files from the shared models folder, including any Homebrew copy."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Use built-in model")
+                        guard alert.runModal() == .alertSecondButtonReturn else { return }
+                        app.changeModel({ try app.models.roots.useBuiltInModel(); return "" }) {
+                            model.importReport = $0
+                            model.refresh += 1
+                        }
+                    }
                 }
                 if !model.importReport.isEmpty { Text(model.importReport).font(.caption).textSelection(.enabled) }
             }
@@ -1054,8 +1074,7 @@ struct SettingsPane: View {
                         .foregroundColor(app.models.isReady(slot) ? .green : .secondary).accessibilityHidden(true)
                     Text(slot.title)
                     Spacer()
-                    Text(slot == .vad && app.models.isVADBuiltIn ? "built in" :
-                            (app.models.isReady(slot) ? ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file) : "missing"))
+                    Text(SpeechModelInfo.status(app, slot))
                         .foregroundColor(.secondary)
                 }
             }

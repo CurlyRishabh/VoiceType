@@ -23,8 +23,8 @@ enum Headless {
     }
 
     /// Silero VAD over a whole clip, exactly like live dictation (nil when no VAD model).
-    static func segments(_ samples: [Float], modelsRoot: URL) -> [Segment]? {
-        guard let url = ModelLayout.vad(modelsRoot.appendingPathComponent("vad")), let vad = SherpaVAD(model: url) else { return nil }
+    static func segments(_ samples: [Float], roots: ModelRoots) -> [Segment]? {
+        guard let url = roots.vad, let vad = SherpaVAD(model: url) else { return nil }
         vad.accept(samples); vad.flush()
         return vad.drain()
     }
@@ -34,10 +34,10 @@ enum Headless {
     }
 
     /// Speech -> text the way the app does it (VAD, chunking, decode, hallucination filter), minus clean-up.
-    static func recognize(_ samples: [Float], with rec: SpeechRecognizing, modelsRoot: URL, prompt: String?) -> String {
+    static func recognize(_ samples: [Float], with rec: SpeechRecognizing, roots: ModelRoots, prompt: String?) -> String {
         let spec = rec.spec
-        let cpp = Recognizers.whisperCppModel(spec, modelsRoot: modelsRoot) != nil
-        let chunks = DecodePlan.chunks(samples: samples, segments: segments(samples, modelsRoot: modelsRoot),
+        let cpp = Recognizers.whisperCppModel(spec, roots: roots) != nil
+        let chunks = DecodePlan.chunks(samples: samples, segments: segments(samples, roots: roots),
                                        whisper: spec.kind == .hindiEnglish, language: spec.language, tokenBudget: !cpp)
         return HallucinationFilter.clean(chunks.map { rec.transcribeDictation($0, prompt: prompt, language: spec.language, shortWindow: !spec.translating) }
             .joined(separator: " "), speechMillis: 5000)
@@ -60,7 +60,7 @@ enum Headless {
     /// (no AI polish). Prints RAW (the speech model) and CLEANED (what the app would type).
     static func selftest(_ all: [String]) -> Never {
         let (args, translate, script) = split(all)
-        let models = URL(fileURLWithPath: args[2])
+        let models = ModelRoots(user: URL(fileURLWithPath: args[2]))
         let lang = args.count > 4 ? args[4] : "en"
         let engine = args.count > 5 ? args[5] : (lang == "en" ? "moonshine" : "whisper")
         do {
@@ -68,10 +68,10 @@ enum Headless {
             let spec = spec(engine: engine, language: lang, translate: translate)
             let prompt = prompt()
             let t0 = Date()
-            let rec = try Recognizers.make(spec, modelsRoot: models)
+            let rec = try Recognizers.make(spec, roots: models)
             let load = Date().timeIntervalSince(t0)
             let t1 = Date()
-            let raw = recognize(samples, with: rec, modelsRoot: models, prompt: prompt)
+            let raw = recognize(samples, with: rec, roots: models, prompt: prompt)
             let decode = Date().timeIntervalSince(t1)
             let audio = Double(samples.count) / Double(sampleRate)
             var settings = CleanupSettings()
@@ -100,14 +100,14 @@ enum Headless {
             print("usage: VoiceType --bench <manifest.tsv> <modelsDir> <en|hi|auto> <moonshine|whisper> <out.tsv> [--translate]")
             exit(2)
         }
-        let manifest = URL(fileURLWithPath: args[2]), models = URL(fileURLWithPath: args[3])
+        let manifest = URL(fileURLWithPath: args[2]), models = ModelRoots(user: URL(fileURLWithPath: args[3]))
         let language = args[4], engine = args[5], outURL = URL(fileURLWithPath: args[6])
         let metricLang = translate ? "en" : language == "auto" ? "hi" : language
         do {
             let lines = try String(contentsOf: manifest, encoding: .utf8).split(separator: "\n").map(String.init).filter { !$0.isEmpty }
             let spec = spec(engine: engine, language: language, translate: translate)
             let t0 = Date()
-            let rec = try Recognizers.make(spec, modelsRoot: models)
+            let rec = try Recognizers.make(spec, roots: models)
             let load = Date().timeIntervalSince(t0)
             let prompt = prompt()
             var wer = ASRMetrics.Score(), cer = ASRMetrics.Score()
@@ -119,7 +119,7 @@ enum Headless {
                 let url = URL(fileURLWithPath: parts[0]), reference = parts[1]
                 let samples = try loadSamples(url)
                 let start = Date()
-                let hypothesis = recognize(samples, with: rec, modelsRoot: models, prompt: prompt)
+                let hypothesis = recognize(samples, with: rec, roots: models, prompt: prompt)
                 let took = Date().timeIntervalSince(start)
                 let secs = Double(samples.count) / Double(sampleRate)
                 let w = ASRMetrics.wer(reference: reference, hypothesis: hypothesis, language: metricLang)
@@ -177,19 +177,20 @@ enum Headless {
             print("usage: VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto] [--out <dir>] [--speed <x>] [--no-echo-filter] [--no-voice-prints] [--devanagari] [--detect]")
             exit(2)
         }
-        let models = positional.count > 2 ? URL(fileURLWithPath: positional[2]) : SharedModels.folder(home: ModelStore.realHome)
-        let language = positional.count > 3 ? positional[3] : "en"
+        let hasDirectory = positional.count > 3 || (positional.count == 3 && !["en", "hi", "auto"].contains(positional[2]))
+        let models = hasDirectory ? ModelRoots(user: URL(fileURLWithPath: positional[2]))
+            : ModelRoots(user: SharedModels.folder(home: ModelStore.realHome), bundle: ModelStore.bundled)
+        let language = positional.dropFirst(hasDirectory ? 3 : 2).first ?? "en"
         let echo = !all.contains("--no-echo-filter")
         let script: OutputScript = all.contains("--devanagari") ? .devanagari : .latin
         do {
             let mic = try loadSamples(URL(fileURLWithPath: positional[0]))
             let system = try loadSamples(URL(fileURLWithPath: positional[1]))
-            guard let vad = vadModel(models) else { throw EngineError("No Silero VAD (models/vad, VOICETYPE_VAD or vendor/silero_vad.onnx).") }
-            let whisper = ModelLayout.whisperCpp(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
-                || ModelLayout.whisper(models.appendingPathComponent(ModelSlot.whisper.rawValue)) != nil
+            guard let vad = vadModel(models.user) else { throw EngineError("No Silero VAD (models/vad, VOICETYPE_VAD or vendor/silero_vad.onnx).") }
+            let whisper = models.isReady(.whisper)
             var spec = whisper ? EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
                                : EngineSpec(kind: .fastEnglish, language: "en")
-            let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models) != nil
+            let cpp = Recognizers.whisperCppModel(spec, roots: models) != nil
             // "Both" in Latin script is Hinglish, as in the app (AppSettings.meetingSpec); --detect: per-chunk language.
             let hinglish = cpp && language == "auto" && script == .latin && !all.contains("--detect")
             if hinglish { spec.language = "en" }
@@ -201,7 +202,7 @@ enum Headless {
             info.languageSetting = language
             try MeetingFiles.writeInfo(info, to: folder)
 
-            let speech = SpeechHost(modelsRoot: models)
+            let speech = SpeechHost(roots: models)
             let warm = DispatchSemaphore(value: 0)
             var loadMillis = 0
             speech.transcribeTimed(spec, samples: [Float](repeating: 0, count: sampleRate), prompt: nil) { r in
