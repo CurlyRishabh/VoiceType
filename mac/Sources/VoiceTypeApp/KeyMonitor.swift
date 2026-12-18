@@ -174,11 +174,12 @@ final class KeyMonitor {
     func cardEvent(_ event: NSEvent) -> NSEvent? {
         guard activeKey == nil else { return event }
         if selectedKey == .optionSpace, event.type != .flagsChanged, Int(event.keyCode) == kVK_Space {
-            if event.type == .keyUp {
-                report(false, from: .optionSpace, at: event.timestamp)
-            } else if event.modifierFlags.intersection([.option, .command, .control, .shift]) == .option {
-                report(true, from: .optionSpace, at: event.timestamp)
-                return nil
+            let down = event.type == .keyDown
+            // A held Space repeats. With ⌥ let go a moment before Space, a repeat is still this
+            // press, not "another key" that would throw the dictation away.
+            if !down || triggerDown || event.modifierFlags.intersection([.option, .command, .control, .shift]) == .option {
+                report(down, from: .optionSpace, at: event.timestamp)
+                if down { return nil }
             }
         }
         if let cg = event.cgEvent { handle(cg.type, cg, at: event.timestamp) }
