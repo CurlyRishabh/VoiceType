@@ -76,6 +76,10 @@ final class Dictation {
     var isRecording: Bool { recorder != nil }
     var isRecordingOnCard: Bool { isRecording && target?.onCard == true }
 
+    /// Silence after speech that ends a hands-free dictation on the card, so its button needs no
+    /// second click. The detector itself waits 0.5 s before it calls a pause: about 1.5 s in all.
+    static let cardPauseMillis = 1000
+
     /// Decode chunks for the current engine (the sherpa-onnx Whisper token workaround is skipped for whisper.cpp).
     private func plan(_ samples: [Float], _ segments: [Segment]?) -> [[Float]] {
         let whisper = spec.kind == .hindiEnglish
@@ -177,6 +181,7 @@ final class Dictation {
         guard let rec = recorder else { return }
         handsFree = true
         rec.maxDurationMillis = Self.handsFreeLimitMillis
+        if target?.onCard == true { rec.stopAfterSilenceMillis = Self.cardPauseMillis }
         kept()
     }
 

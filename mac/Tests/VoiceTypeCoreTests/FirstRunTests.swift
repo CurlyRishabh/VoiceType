@@ -78,8 +78,9 @@ struct FirstRunTests {
         #expect(card.title(key: .rightOption, listening: false) == "Hold Right ⌥ and speak")
         #expect(card.title(key: .optionSpace, listening: false) == "Hold ⌥ Space and speak")
         for key in TriggerKey.allCases { #expect(card.title(key: key, listening: true) == "Listening…") }
-        #expect(card.detail(heard: false) == "Release to see your words. Your voice stays on this Mac.")
-        #expect(card.detail(heard: true) == "It works. VoiceType is in your menu bar.")
+        #expect(card.detail(heard: false, handsFree: false) == "Release to see your words. Your voice stays on this Mac.")
+        #expect(card.detail(heard: true, handsFree: false) == "It works. VoiceType is in your menu bar.")
+        #expect(card.detail(heard: true, handsFree: true) == "Pause to see your words. Your voice stays on this Mac.")
     }
 
     @Test func otherStatesSayWhatToDo() {
@@ -90,11 +91,11 @@ struct FirstRunTests {
             #expect(FirstRun.Card.microphoneRestricted.title(key: .fn, listening: listening)
                 == "Your organisation controls microphone access on this Mac.")
         }
-        #expect(FirstRun.Card.moveToApplications.detail(heard: false)
+        #expect(FirstRun.Card.moveToApplications.detail(heard: false, handsFree: false)
             == "Drag it to Applications, or to ~/Applications without admin rights, then open it from there.")
-        #expect(FirstRun.Card.microphoneDenied.detail(heard: false) == "VoiceType cannot hear you until you allow it.")
-        #expect(FirstRun.Card.microphoneRestricted.detail(heard: false) == "Ask IT to allow VoiceType.")
-        #expect(FirstRun.Card.addModel.detail(heard: false) == nil)
+        #expect(FirstRun.Card.microphoneDenied.detail(heard: false, handsFree: false) == "VoiceType cannot hear you until you allow it.")
+        #expect(FirstRun.Card.microphoneRestricted.detail(heard: false, handsFree: false) == "Ask IT to allow VoiceType.")
+        #expect(FirstRun.Card.addModel.detail(heard: false, handsFree: false) == nil)
     }
 
     @Test func savedKeyIsActiveOnlyThroughItsOwnRoute() {

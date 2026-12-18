@@ -100,14 +100,17 @@ extension FirstRun.Card {
         }
     }
 
-    /// `heard`: the card has shown words.
-    public func detail(heard: Bool) -> String? {
+    /// `heard`: the card has shown words. `handsFree`: recording started with the button, which a
+    /// pause ends, so "release" would be wrong.
+    public func detail(heard: Bool, handsFree: Bool) -> String? {
         switch self {
         case .moveToApplications: return "Drag it to Applications, or to ~/Applications without admin rights, then open it from there."
         case .addModel: return nil
         case .microphoneDenied: return "VoiceType cannot hear you until you allow it."
         case .microphoneRestricted: return "Ask IT to allow VoiceType."
-        case .dictate: return heard ? "It works. VoiceType is in your menu bar." : "Release to see your words. Your voice stays on this Mac."
+        case .dictate:
+            if handsFree { return "Pause to see your words. Your voice stays on this Mac." }
+            return heard ? "It works. VoiceType is in your menu bar." : "Release to see your words. Your voice stays on this Mac."
         }
     }
 }

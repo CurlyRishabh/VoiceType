@@ -143,7 +143,7 @@ struct CardView: View {
             .font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
         if status.card == .dictate, let problem = key.cardProblem(active: app.activeKey != nil) {
             Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        } else if let detail = status.card.detail(heard: !model.text.isEmpty) {
+        } else if let detail = status.card.detail(heard: !model.text.isEmpty, handsFree: recording && app.dictation.handsFree) {
             Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         switch status.card {
