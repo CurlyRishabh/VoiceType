@@ -104,7 +104,7 @@ extension FirstRun.Card {
     /// pause ends, so "release" would be wrong.
     public func detail(heard: Bool, handsFree: Bool) -> String? {
         switch self {
-        case .moveToApplications: return "Drag it to Applications, or to ~/Applications without admin rights, then open it from there."
+        case .moveToApplications: return "Drag it to Applications, then open it from there."
         case .addModel: return nil
         case .microphoneDenied: return "VoiceType cannot hear you until you allow it."
         case .microphoneRestricted: return "Ask IT to allow VoiceType."

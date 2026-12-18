@@ -92,7 +92,7 @@ struct FirstRunTests {
                 == "Your organisation controls microphone access on this Mac.")
         }
         #expect(FirstRun.Card.moveToApplications.detail(heard: false, handsFree: false)
-            == "Drag it to Applications, or to ~/Applications without admin rights, then open it from there.")
+            == "Drag it to Applications, then open it from there.")
         #expect(FirstRun.Card.microphoneDenied.detail(heard: false, handsFree: false) == "VoiceType cannot hear you until you allow it.")
         #expect(FirstRun.Card.microphoneRestricted.detail(heard: false, handsFree: false) == "Ask IT to allow VoiceType.")
         #expect(FirstRun.Card.addModel.detail(heard: false, handsFree: false) == nil)
