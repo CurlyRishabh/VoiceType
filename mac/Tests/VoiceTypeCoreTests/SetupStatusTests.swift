@@ -26,11 +26,4 @@ struct SetupStatusTests {
         #expect(TriggerKey.optionSpace.active(tapRunning: true, registerOptionSpace: { false }) == nil)
         #expect(TriggerKey.fn.active(tapRunning: true, registerOptionSpace: { false }) == .fn)
     }
-
-    @Test func temporaryInstallLocations() {
-        #expect(ModelRoots.temporaryLocation("/Volumes/VoiceType/VoiceType.app"))
-        #expect(ModelRoots.temporaryLocation("/private/var/folders/x/AppTranslocation/abc/d/VoiceType.app"))
-        #expect(!ModelRoots.temporaryLocation("/Applications/VoiceType.app"))
-        #expect(!ModelRoots.temporaryLocation("/Users/test/Applications/VoiceType.app"))
-    }
 }

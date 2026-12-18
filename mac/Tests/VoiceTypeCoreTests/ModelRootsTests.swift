@@ -67,7 +67,7 @@ struct ModelRootsTests {
         let target = user.appendingPathComponent(path)
         let lite = ModelRoots(user: user)
         for location in ["/Volumes/VoiceType/VoiceType.app", "/private/tmp/AppTranslocation/uuid/VoiceType.app"] {
-            try roots.seedWhisper(build: "1", bundlePath: location)
+            try roots.seedWhisper(build: "1", bundlePath: location, volumeIsReadOnly: { _ in true }) // a mounted disk image
             #expect(!lite.isReady(.whisper))
         }
         func seed(_ build: String) throws { try roots.seedWhisper(build: build, bundlePath: "/Applications/VoiceType.app") }
@@ -110,5 +110,19 @@ struct ModelRootsTests {
         try roots.seedWhisper(build: "3", bundlePath: "/Applications/VoiceType.app")
         #expect(try String(contentsOf: newUser, encoding: .utf8) == "custom")
         #expect(!FileManager.default.fileExists(atPath: user.appendingPathComponent("whisper/ggml-v3.bin").path))
+    }
+
+    @Test func temporaryInstallLocations() {
+        let readOnly: (String) -> Bool = { _ in true }, writable: (String) -> Bool = { _ in false }
+        // A mounted disk image is read-only; an external drive under /Volumes is not.
+        #expect(ModelRoots.temporaryLocation("/Volumes/VoiceType/VoiceType.app", volumeIsReadOnly: readOnly))
+        #expect(!ModelRoots.temporaryLocation("/Volumes/External SSD/Applications/VoiceType.app", volumeIsReadOnly: writable))
+        for check in [readOnly, writable] {
+            #expect(ModelRoots.temporaryLocation("/private/var/folders/x/AppTranslocation/abc/d/VoiceType.app", volumeIsReadOnly: check))
+            #expect(!ModelRoots.temporaryLocation("/Applications/VoiceType.app", volumeIsReadOnly: check))
+            #expect(!ModelRoots.temporaryLocation("/Users/test/Applications/VoiceType.app", volumeIsReadOnly: check))
+        }
+        // The real check: this test's own folder is on a writable volume.
+        #expect(!ModelRoots.volumeIsReadOnly(FileManager.default.temporaryDirectory.path))
     }
 }

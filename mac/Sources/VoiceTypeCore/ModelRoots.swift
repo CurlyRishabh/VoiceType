@@ -43,8 +43,14 @@ public struct ModelRoots: Sendable {
         return (paths + [speech.tokens]).map { URL(fileURLWithPath: $0) }
     }
 
-    public static func temporaryLocation(_ path: String) -> Bool {
-        path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
+    /// A mounted disk image or App Translocation. A writable volume under /Volumes is a permanent
+    /// external drive, where an installed copy is as good as in Applications.
+    public static func temporaryLocation(_ path: String, volumeIsReadOnly: (String) -> Bool = volumeIsReadOnly) -> Bool {
+        path.contains("/AppTranslocation/") || (path.hasPrefix("/Volumes/") && volumeIsReadOnly(path))
+    }
+
+    public static func volumeIsReadOnly(_ path: String) -> Bool {
+        (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) ?? false
     }
 
     // File identity and modification time also protect manual replacements of the same name and size.
@@ -86,9 +92,9 @@ public struct ModelRoots: Sendable {
     }
 
     /// A clone on the same APFS volume. Never replace a user model, even after a failed marker write.
-    public func seedWhisper(build: String, bundlePath: String) throws {
+    public func seedWhisper(build: String, bundlePath: String, volumeIsReadOnly: (String) -> Bool = volumeIsReadOnly) throws {
         let fm = FileManager.default
-        guard !Self.temporaryLocation(bundlePath), fm.isWritableFile(atPath: user.path), let source = bundledWhisper else { return }
+        guard !Self.temporaryLocation(bundlePath, volumeIsReadOnly: volumeIsReadOnly), fm.isWritableFile(atPath: user.path), let source = bundledWhisper else { return }
         let folder = dir(.whisper)
         let target = folder.appendingPathComponent(source.lastPathComponent)
         let existing = ModelLayout.files(folder).filter { ModelLayout.accepts(.whisper, $0.lastPathComponent) }
