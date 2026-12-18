@@ -286,8 +286,13 @@ struct LanguageSelectionTests {
 
 struct SharedModelsTests {
     @Test func folderIsInApplicationSupport() {
-        let f = SharedModels.folder(home: URL(fileURLWithPath: "/Users/someone", isDirectory: true))
-        #expect(f.path == "/Users/someone/Library/Application Support/VoiceType/Models")
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        // The released app's paths must never move: a nil id (the dev binary) and the release id.
+        for id in [nil, "dev.offline.voicetype.mac"] {
+            let data = AppIdentity.dataFolder(home: home, bundleID: id)
+            #expect(data.path == "/Users/someone/Library/Application Support/VoiceType")
+            #expect(SharedModels.folder(in: data).path == "/Users/someone/Library/Application Support/VoiceType/Models")
+        }
     }
     @Test func sameFolderIgnoresCaseAndTrailingSlash() {
         #expect(SharedModels.isSameFolder(URL(fileURLWithPath: "/Users/a/Library/Application Support/VoiceType/models"),

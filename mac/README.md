@@ -255,6 +255,17 @@ scripts/build-dmg.sh --lite-only  # skip the Whisper weights and full image
 open build/VoiceType.dmg
 ```
 
+To test the first run without touching your installed VoiceType, build a separate test app. It has
+its own bundle id (`dev.offline.voicetype.firstrun`), so its own permissions and settings, and its own
+data folder (`~/Library/Application Support/VoiceType First Run`), so its own models, meetings and log:
+```bash
+FIRSTRUN_TEST=1 scripts/build-dmg.sh     # -> build/firstrun/VoiceType First Run.app (model inside, no DMG)
+open --env VOICETYPE_FIRSTRUN_RESET=1 "build/firstrun/VoiceType First Run.app"
+```
+`VOICETYPE_FIRSTRUN_RESET=1` makes the test app delete its own settings and data at launch; no other
+build obeys it. macOS permissions are reset with `tccutil reset All dev.offline.voicetype.firstrun`.
+Quit your installed VoiceType first: two copies would both hear the dictation key.
+
 Test the speech stack on real audio (any wav, m4a, mp3 or flac; uses the app's models folder,
 or `MODELS=/path`):
 ```bash

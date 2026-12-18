@@ -338,10 +338,9 @@ public enum WhisperPrompt {
 /// and replacing or updating the app never touches it. (Readable through a sandbox exception for
 /// that folder only; the app still has no network access.)
 public enum SharedModels {
-    public static let relativePath = "Library/Application Support/VoiceType/Models"
-
-    public static func folder(home: URL) -> URL {
-        home.appendingPathComponent(relativePath, isDirectory: true)
+    /// `data`: `AppIdentity.dataFolder`.
+    public static func folder(in data: URL) -> URL {
+        data.appendingPathComponent("Models", isDirectory: true)
     }
 
     /// Same folder? (APFS is usually case-insensitive: ".../models" and ".../Models" are one place.)

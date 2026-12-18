@@ -184,6 +184,9 @@ final class ModelStore {
         return FileManager.default.homeDirectoryForCurrentUser
     }
 
+    /// VoiceType's folder in the real home, the one place outside the container (`AppIdentity`).
+    static var dataFolder: URL { AppIdentity.dataFolder(home: realHome, bundleID: Bundle.main.bundleIdentifier) }
+
     /// Where versions up to 1.0 kept models: inside the sandbox container.
     private static var legacyRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -192,7 +195,7 @@ final class ModelStore {
 
     init() {
         let fm = FileManager.default
-        let shared = SharedModels.folder(home: Self.realHome)
+        let shared = SharedModels.folder(in: Self.dataFolder)
         let legacy = Self.legacyRoot
         let root: URL
         try? fm.createDirectory(at: shared, withIntermediateDirectories: true)

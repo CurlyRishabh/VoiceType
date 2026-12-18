@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds VoiceType.app (ad-hoc signed, App Sandbox, no network entitlement) and both disk images.
 # Usage: scripts/build-dmg.sh [--lite-only]
+#        FIRSTRUN_TEST=1 scripts/build-dmg.sh   only build/firstrun/VoiceType First Run.app: the full
+#          app under its own bundle id and data folder, so first-run tests never touch the installed
+#          VoiceType. VOICETYPE_FIRSTRUN_RESET=1 in its environment makes it start from nothing.
 set -euo pipefail
 
 if [[ $# -gt 1 || ( $# == 1 && "$1" != --lite-only ) ]]; then
@@ -9,7 +12,19 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT="$ROOT/build"
-APP="$OUT/VoiceType.app"
+NAME="VoiceType"
+BUNDLE_ID="dev.offline.voicetype.mac"
+if [[ ${FIRSTRUN_TEST:-0} == 1 ]]; then
+  OUT="$ROOT/build/firstrun"
+  NAME="VoiceType First Run"
+  BUNDLE_ID="dev.offline.voicetype.firstrun"
+  # The app finds its data folder from these two values (AppIdentity.swift): they must be the same.
+  grep -Fq "\"$BUNDLE_ID\"" Sources/VoiceTypeCore/AppIdentity.swift && grep -Fq "\"$NAME\"" Sources/VoiceTypeCore/AppIdentity.swift \
+    || { echo "FIRSTRUN_TEST: id or folder name differs from AppIdentity.swift" >&2; exit 1; }
+fi
+APP="$OUT/$NAME.app"
+# The one folder of the real home the sandbox opens: the app's data folder, named after the app.
+ENTITLEMENTS="$OUT/VoiceType.entitlements"
 PLUGINS="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
 
 echo "==> sherpa-onnx libraries"
@@ -52,6 +67,9 @@ ditto --arch arm64 vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framewo
 rm -rf "$WFW/Headers" "$WFW/Modules" "$WFW/Versions/A/Headers" "$WFW/Versions/A/Modules"
 strip -x "$WFW/Versions/A/whisper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" -c "Set :CFBundleName $NAME" \
+  -c "Set :CFBundleDisplayName $NAME" "$APP/Contents/Info.plist"
+sed "s#/Library/Application Support/VoiceType/#/Library/Application Support/$NAME/#" Resources/VoiceType.entitlements >"$ENTITLEMENTS"
 # Silero VAD ships in the app (0.6 MB), in both editions.
 mkdir -p "$APP/Contents/Resources/models/vad"
 cp vendor/silero_vad.onnx "$APP/Contents/Resources/models/vad/"
@@ -77,10 +95,9 @@ security find-identity -p codesigning | grep -qF "\"$SIGN_ID\"" || SIGN_ID="-"
 echo "==> signing ($([[ $SIGN_ID == "-" ]] && echo "ad-hoc: permissions reset on every build" || echo "$SIGN_ID")) with sandbox entitlements"
 codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/"*.dylib
 codesign --force --sign "$SIGN_ID" "$APP/Contents/Frameworks/whisper.framework"
-package() {
-  local image="$OUT/$1" format="$2" stage="$OUT/dmg"
+sign() {
   echo "==> $1: signing and checking privacy"
-  codesign --force --sign "$SIGN_ID" --entitlements Resources/VoiceType.entitlements "$APP"
+  codesign --force --sign "$SIGN_ID" --entitlements "$ENTITLEMENTS" "$APP"
   codesign --verify --deep --strict "$APP"
   local ent
   ent="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
@@ -88,8 +105,15 @@ package() {
     echo "PRIVACY: sandbox entitlement missing or disabled" >&2; exit 1
   fi
   if grep -Fq "com.apple.security.network" <<<"$ent"; then echo "PRIVACY: network entitlement present!" >&2; exit 1; fi
-  echo "    App Sandbox: ON · network entitlements: NONE"
+  if ! grep -Fq "<string>/Library/Application Support/$NAME/</string>" <<<"$ent"; then
+    echo "PRIVACY: the sandbox does not open this app's own data folder" >&2; exit 1
+  fi
+  echo "    App Sandbox: ON · network entitlements: NONE · data folder: ~/Library/Application Support/$NAME"
+}
 
+package() {
+  local image="$OUT/$1" format="$2" stage="$OUT/dmg"
+  sign "$1"
   rm -rf "$stage"
   mkdir -p "$stage"
   cp -R "$APP" "$stage/"
@@ -101,11 +125,20 @@ package() {
 }
 
 rm -rf "$ICONSET" "$OUT/icon1024.png"
-# LZMA for the small app. LZFSE opens much faster for the already quantised Whisper weights.
-time package VoiceType-lite.dmg ULMO
-if [[ ${1:-} != --lite-only ]]; then
+bundle_whisper() {
   scripts/fetch-whisper-model.sh
   mkdir -p "$APP/Contents/Resources/models/whisper"
   cp vendor/whisper/ggml-large-v3-turbo-q5_0.bin "$APP/Contents/Resources/models/whisper/"
+}
+if [[ ${FIRSTRUN_TEST:-0} == 1 ]]; then
+  bundle_whisper
+  sign "$NAME.app"
+  echo "==> done: $APP"
+  exit 0
+fi
+# LZMA for the small app. LZFSE opens much faster for the already quantised Whisper weights.
+time package VoiceType-lite.dmg ULMO
+if [[ ${1:-} != --lite-only ]]; then
+  bundle_whisper
   time package VoiceType.dmg ULFO
 fi

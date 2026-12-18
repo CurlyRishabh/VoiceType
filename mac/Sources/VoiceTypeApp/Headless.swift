@@ -179,7 +179,7 @@ enum Headless {
         }
         let hasDirectory = positional.count > 3 || (positional.count == 3 && !["en", "hi", "auto"].contains(positional[2]))
         let models = hasDirectory ? ModelRoots(user: URL(fileURLWithPath: positional[2]))
-            : ModelRoots(user: SharedModels.folder(home: ModelStore.realHome), bundle: ModelStore.bundled)
+            : ModelRoots(user: SharedModels.folder(in: ModelStore.dataFolder), bundle: ModelStore.bundled)
         let language = positional.dropFirst(hasDirectory ? 3 : 2).first ?? "en"
         let echo = !all.contains("--no-echo-filter")
         let script: OutputScript = all.contains("--devanagari") ? .devanagari : .latin

@@ -23,7 +23,7 @@ final class MeetingStore: ObservableObject {
     private var textCache: [String: String] = [:]
 
     static var defaultRoot: URL {
-        ModelStore.realHome.appendingPathComponent("Library/Application Support/VoiceType/Meetings", isDirectory: true)
+        ModelStore.dataFolder.appendingPathComponent("Meetings", isDirectory: true)
     }
 
     init(root: URL = defaultRoot) {
