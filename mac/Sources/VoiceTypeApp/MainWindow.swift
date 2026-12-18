@@ -789,7 +789,7 @@ struct SettingsPane: View {
                 if !Permissions.isGranted(.microphone) {
                     PermissionRow(kind: .microphone) { Permissions.request(.microphone, then: refreshPermissions) }
                 }
-                OptionalRows(refresh: refreshPermissions)
+                OptionalRows(app: app, refresh: refreshPermissions)
                 if let problem = app.keyProblem { Text("\(problem).").foregroundStyle(.secondary) }
                 Button("Try dictation…") { app.showCard() }
                 HStack {

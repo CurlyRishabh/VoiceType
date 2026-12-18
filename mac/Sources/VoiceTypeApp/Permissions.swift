@@ -51,6 +51,22 @@ enum Permissions {
         return kind == .microphone ? "Allow microphone" : "Allow…"
     }
 
+    /// From macOS 27.3 an ordinary app that controls other apps is switched on under Privacy &
+    /// Security › System & App Protection Override; the Accessibility list is for assistive apps.
+    /// Grants from before stay.
+    static var usesProtectionOverride: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    }
+
+    /// NEEDS A LIVE CHECK on macOS 27.3: the System Settings link for that list. The settings
+    /// extension has two candidate anchors, `Privacy_AccessibilityApps` (used here) and
+    /// `Privacy_Accessibility` (the old list). An anchor it does not know opens Privacy & Security.
+    static let protectionOverrideLink = "x-apple.systempreferences:com.apple.preference.security?Privacy_AccessibilityApps"
+
+    static func openProtectionOverride() {
+        if let u = URL(string: protectionOverrideLink) { NSWorkspace.shared.open(u) }
+    }
+
     /// Asks macOS for the permission; `done` runs on the main thread once there is something new to show.
     static func request(_ kind: Kind, then done: @escaping () -> Void = {}) {
         guard !isGranted(kind) else { done(); return }

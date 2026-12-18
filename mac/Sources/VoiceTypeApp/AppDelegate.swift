@@ -166,7 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         // The card hears the saved key in its own window's events, which needs no Input Monitoring.
         NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
-            guard let self, self.cardWindow?.isKeyWindow == true, self.firstRun.card == .dictate else { return event }
+            guard let self, self.cardWindow?.isKeyWindow == true, !self.cardModel.pasteSteps,
+                  self.firstRun.card == .dictate else { return event }
             return self.keys.cardEvent(event)
         }
 
@@ -1021,7 +1022,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self?.keys.cardResignedKey()
             }
         }
-        if cardWindow?.isVisible != true { cardModel.text = "" }
+        if cardWindow?.isVisible != true {
+            cardModel.text = ""
+            cardModel.pasteSteps = false
+        }
         keys.pausedUntil = nil // the card says "hold the key and speak": a paused key would make that untrue
         cardModel.refresh += 1
         cardWindow.map(showOnCurrentSpace)
@@ -1040,6 +1044,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard !UserDefaults.standard.bool(forKey: Key.firstRunDone) else { return }
         UserDefaults.standard.set(true, forKey: Key.firstRunDone)
         cardModel.refresh += 1
+    }
+
+    /// Auto-paste is optional. From macOS 27.3 its switch is several steps deep, so the card lists
+    /// them; the trust request comes first so that VoiceType is in the list the steps lead to.
+    func askAutoPaste() {
+        guard Permissions.usesProtectionOverride else {
+            Permissions.request(.accessibility) { [weak self] in self?.cardModel.refresh += 1; self?.mainModel.refresh += 1 }
+            return
+        }
+        Inserter.requestTrust()
+        showCard()
+        cardModel.pasteSteps = true
     }
 
     func applicationDidHide(_ notification: Notification) { cardModel.stop() }

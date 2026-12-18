@@ -11,6 +11,8 @@ final class CardModel: ObservableObject {
     @Published var importReport = ""
     /// A file is over the drop area. (Not @State: the Command Line Tools have no SwiftUI macro plugin.)
     @Published var dropping = false
+    /// The macOS 27.3 steps for auto-paste show instead of the card's state.
+    @Published var pasteSteps = false
     @Published var refresh = 0
     private var timer: Timer?
     private var askedMicrophone = false
@@ -40,8 +42,10 @@ final class CardModel: ObservableObject {
 
     private func look(_ app: AppDelegate) {
         app.refreshTrigger()
+        let paste = Permissions.isGranted(.accessibility)
         let state = Snapshot(status: app.firstRun, key: app.activeKey, monitoring: Permissions.isGranted(.inputMonitoring),
-                             paste: Permissions.isGranted(.accessibility), fn: TriggerKey.current == .fn ? FnKeySetting.isDoNothing : nil)
+                             paste: paste, fn: TriggerKey.current == .fn ? FnKeySetting.isDoNothing : nil)
+        if paste, pasteSteps { pasteSteps = false }
         if state != previous { previous = state; refresh += 1 }
         if state.status.asksMicrophone, !askedMicrophone {
             askedMicrophone = true
@@ -98,6 +102,7 @@ struct KeyboardSettingRow: View {
 /// The two things VoiceType does better with a permission, each optional. The card offers them
 /// after the first words; Settings always.
 struct OptionalRows: View {
+    let app: AppDelegate
     let refresh: () -> Void
 
     var body: some View {
@@ -108,7 +113,7 @@ struct OptionalRows: View {
         case .hidden: EmptyView()
         }
         if !Permissions.isGranted(.accessibility) {
-            PermissionRow(kind: .accessibility) { Permissions.request(.accessibility, then: refresh) }
+            PermissionRow(kind: .accessibility) { app.askAutoPaste() }
         }
     }
 }
@@ -123,7 +128,7 @@ struct CardView: View {
     var body: some View {
         let _ = model.refresh
         VStack(alignment: .leading, spacing: 10) {
-            card(app.firstRun)
+            if model.pasteSteps { pasteSteps } else { card(app.firstRun) }
         }
         .padding(.horizontal, 20).padding(.vertical, 16)
         .frame(width: 440, height: 300, alignment: .topLeading)
@@ -161,7 +166,7 @@ struct CardView: View {
             words
             Button(recording ? "Stop" : "Start dictation") { app.menuDictation() }
                 .buttonStyle(.borderedProminent).disabled(status.microphone != .allowed)
-            if status.complete { OptionalRows(refresh: refresh) }
+            if status.complete { OptionalRows(app: app, refresh: refresh) }
             footer(key, close: status.complete)
         }
     }
@@ -237,5 +242,22 @@ struct CardView: View {
     private func report(_ text: String) {
         model.importReport = text
         refresh()
+    }
+
+    /// macOS 27.3: the switch is several steps deep, so they are listed before the user is sent there.
+    @ViewBuilder private var pasteSteps: some View {
+        Text("Paste automatically").font(.title2.bold())
+        Text("Now the text is copied and you press ⌘V. To paste by itself:").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("1. Click Open Privacy & Security.")
+            Text("2. Open System & App Protection Override.")
+            Text("3. Switch on VoiceType and enter your password.")
+        }
+        Spacer()
+        HStack {
+            Spacer()
+            Button("Not now") { model.pasteSteps = false }
+            Button("Open Privacy & Security") { Permissions.openProtectionOverride() }.buttonStyle(.borderedProminent)
+        }
     }
 }
