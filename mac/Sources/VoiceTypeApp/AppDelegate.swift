@@ -1009,10 +1009,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// The first-run card. Also "Try dictation…" in the menu, and where every setup notice leads.
     func showCard() {
         if cardWindow == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: CardView(app: self, model: cardModel)))
+            let host = NSHostingController(rootView: CardView(app: self, model: cardModel))
+            let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable]
             w.title = "VoiceType"
             w.isReleasedWhenClosed = false
+            w.setContentSize(host.view.fittingSize) // before center(): a window not yet laid out centres as if it were empty
             w.center()
             cardWindow = w
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
@@ -1033,6 +1035,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func closeCard() { cardWindow?.close() }
+
+    /// A system dialog (the microphone question) gives the keyboard back to the app that was in
+    /// front before it. For a menu-bar app that is never VoiceType, and the card would not hear the key.
+    func focusCard() {
+        if cardWindow?.isVisible == true { cardWindow.map(showOnCurrentSpace) }
+    }
 
     private func cardClosed() {
         cardModel.stop()

@@ -49,7 +49,10 @@ final class CardModel: ObservableObject {
         if state != previous { previous = state; refresh += 1 }
         if state.status.asksMicrophone, !askedMicrophone {
             askedMicrophone = true
-            Permissions.request(.microphone) { [weak self] in self?.refresh += 1 }
+            Permissions.request(.microphone) { [weak self, weak app] in
+                self?.refresh += 1
+                app?.focusCard()
+            }
         }
     }
 }
