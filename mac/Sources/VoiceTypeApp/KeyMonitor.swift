@@ -4,16 +4,7 @@ import CoreGraphics
 import VoiceTypeCore
 
 extension TriggerKey {
-    var title: String {
-        switch self {
-        case .fn: return "fn (globe)"
-        case .rightOption: return "Right ⌥"
-        case .optionSpace: return "⌥ Space"
-        }
-    }
-
-    /// For short hints: "fn", "Right ⌥", "⌥ Space".
-    var short: String { self == .fn ? "fn" : title }
+    var title: String { self == .fn ? "fn (globe)" : short }
 
     static var current: TriggerKey { TriggerKey(rawValue: UserDefaults.standard.string(forKey: Key.trigger) ?? "") ?? .fn }
 }
@@ -26,6 +17,8 @@ extension TriggerKey {
 /// that "some other key was pressed" are used; key contents are never recorded.
 /// ⌥ Space keeps using Carbon's RegisterEventHotKey, which needs no permission; so do the
 /// separate hands-free shortcut (⇧⌥ Space) and the meeting shortcut (⌃⌥ R).
+/// While the saved key has neither (no Input Monitoring yet), only the first-run card hears it,
+/// from its own window's events (`cardEvent`).
 ///
 /// The tap runs on its own thread and stamps each press when it happens. On the main thread a slow
 /// moment (starting the microphone) could delay or drop the release of a quick tap, which turned a
@@ -39,8 +32,8 @@ final class KeyMonitor {
     /// ⌃⌥ R: start or stop a meeting recording.
     var onMeetingKey: (() -> Void)?
 
+    /// The saved key, while other apps hear it too. nil: only the card does.
     private(set) var activeKey: TriggerKey?
-    var hotkeyConflict: Bool { activeKey == nil }
     private var selectedKey: TriggerKey = .fn
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -89,7 +82,7 @@ final class KeyMonitor {
     /// ⇧⌥ Space starts and stops hands-free dictation (Settings → Dictation).
     static var handsFreeShortcutOn: Bool { UserDefaults.standard.bool(forKey: Key.handsFreeShortcut) }
 
-    /// Don't ask for Input Monitoring on launch. Keep the user's choice while Carbon covers it.
+    /// Don't ask for Input Monitoring on launch: until it is on, the card hears fn and Right ⌥.
     func start(_ key: TriggerKey) {
         selectedKey = key
         if Self.hasInputMonitoring {
@@ -145,7 +138,8 @@ final class KeyMonitor {
         thread.start()
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
+    /// `time`: when the key moved. The tap's thread is never busy, so for it that is now.
+    private func handle(_ type: CGEventType, _ event: CGEvent, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             DispatchQueue.main.async { self.start(self.selectedKey) }
             return
@@ -155,9 +149,9 @@ final class KeyMonitor {
         case .flagsChanged:
             switch code {
             case kVK_Function:
-                report(event.flags.contains(.maskSecondaryFn), from: .fn)
+                report(event.flags.contains(.maskSecondaryFn), from: .fn, at: time)
             case kVK_RightOption:
-                report(event.flags.contains(.maskAlternate), from: .rightOption)
+                report(event.flags.contains(.maskAlternate), from: .rightOption, at: time)
             default:
                 break
             }
@@ -166,7 +160,7 @@ final class KeyMonitor {
                 DispatchQueue.main.async { self.onEscape?() }
             } else {
                 DispatchQueue.main.async {
-                    if self.activeKey != .optionSpace || code != kVK_Space { self.onOtherKey?() }
+                    if self.selectedKey != .optionSpace || code != kVK_Space { self.onOtherKey?() }
                 }
             }
         default:
@@ -174,11 +168,33 @@ final class KeyMonitor {
         }
     }
 
-    /// Called on the tap thread (fn, right ⌥) or the main thread (⌥ Space).
-    private func report(_ down: Bool, from key: TriggerKey) {
-        let time = ProcessInfo.processInfo.systemUptime
+    /// A key event of the first-run card's window: reading those needs no Input Monitoring. Used
+    /// only while other apps don't hear the saved key, so one press starts one dictation.
+    /// Returns nil for ⌥ Space, which must not also be typed.
+    func cardEvent(_ event: NSEvent) -> NSEvent? {
+        guard activeKey == nil else { return event }
+        if selectedKey == .optionSpace, event.type != .flagsChanged, Int(event.keyCode) == kVK_Space {
+            if event.type == .keyUp {
+                report(false, from: .optionSpace, at: event.timestamp)
+            } else if event.modifierFlags.intersection([.option, .command, .control, .shift]) == .option {
+                report(true, from: .optionSpace, at: event.timestamp)
+                return nil
+            }
+        }
+        if let cg = event.cgEvent { handle(cg.type, cg, at: event.timestamp) }
+        return event
+    }
+
+    /// The card is no longer the key window: a release would not arrive here, so the press ends now.
+    func cardResignedKey() {
+        if activeKey == nil { report(false, from: selectedKey) }
+    }
+
+    /// Called on the tap thread (fn, right ⌥) or the main thread (⌥ Space, the card).
+    private func report(_ down: Bool, from key: TriggerKey, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         DispatchQueue.main.async {
-            guard self.activeKey == key, down != self.triggerDown else { return }
+            // With no active key, only the card reports (the tap is off or hears another key).
+            guard key == self.activeKey ?? self.selectedKey, down != self.triggerDown else { return }
             self.triggerDown = down
             if self.isPaused { return }
             self.onTrigger?(down, time)

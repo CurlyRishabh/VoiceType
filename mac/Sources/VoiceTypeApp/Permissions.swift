@@ -23,9 +23,18 @@ enum Permissions {
         fileprivate var askedKey: String { "asked_\(rawValue)" }
     }
 
+    static var microphone: FirstRun.Microphone {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .allowed
+        case .notDetermined: return .notAsked
+        case .restricted: return .restricted
+        default: return .denied
+        }
+    }
+
     static func isGranted(_ kind: Kind) -> Bool {
         switch kind {
-        case .microphone: return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        case .microphone: return microphone == .allowed
         case .accessibility: return Inserter.isTrusted
         case .inputMonitoring: return KeyMonitor.hasInputMonitoring
         }
@@ -33,12 +42,13 @@ enum Permissions {
 
     /// True once VoiceType has asked, so it is already in the list in System Settings.
     static func hasAsked(_ kind: Kind) -> Bool {
-        if kind == .microphone { return AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined }
+        if kind == .microphone { return microphone != .notAsked }
         return UserDefaults.standard.bool(forKey: kind.askedKey)
     }
 
     static func buttonTitle(_ kind: Kind) -> String {
-        hasAsked(kind) ? "Open System Settings" : "Allow…"
+        if hasAsked(kind) { return "Open System Settings" }
+        return kind == .microphone ? "Allow microphone" : "Allow…"
     }
 
     /// Asks macOS for the permission; `done` runs on the main thread once there is something new to show.

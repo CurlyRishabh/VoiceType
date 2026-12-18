@@ -226,14 +226,14 @@ private struct StatusCard: View {
                 .frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(problem ?? (app.isPaused ? "Paused" : "Ready")).font(.system(size: 15, weight: .semibold))
-                Text(problem != nil ? (app.setupStatus.blocker != nil ? "Open Setup to start dictating." : "You can also start hands-free from the menu bar.")
+                Text(problem != nil ? (app.firstRun.blocker != nil ? "Open Try dictation to see what to do." : "You can also start hands-free from the menu bar.")
                      : app.isPaused ? "\(TriggerKey.current.short) is off for up to an hour. \(SpeechModelInfo.name(app)) is loaded."
                      : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)), runs only on this Mac.")
                     .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if problem != nil {
-                Button("Fix") { app.showOnboarding() }
+                Button("Try dictation…") { app.showCard() }
             } else {
                 Button(app.isPaused ? "Resume" : "Pause for 1 hour") { app.togglePause(); model.refresh += 1 }
             }
@@ -379,7 +379,7 @@ private struct StatusFooter: View {
             Text(problem ?? "\(app.isPaused ? "Paused" : "Ready") · \(SpeechModelInfo.name(app)) · runs only on this Mac")
                 .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
             Spacer(minLength: 8)
-            if problem != nil { Button("Fix") { app.showOnboarding() }.controlSize(.small) }
+            if problem != nil { Button("Try dictation…") { app.showCard() }.controlSize(.small) }
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
@@ -712,7 +712,6 @@ struct SettingsPane: View {
 
     var body: some View {
         let _ = model.refresh
-        let status = app.setupStatus
         let slot = SpeechModelInfo.slot(app)
         let modelReady = app.models.isReady(slot)
         Form {
@@ -787,20 +786,12 @@ struct SettingsPane: View {
                 }
             }
             Section("Setup") {
-                if !status.microphone { PermissionRow(kind: .microphone, granted: false, refresh: refreshPermissions) }
-                if !status.accessibility { PermissionRow(kind: .accessibility, granted: false, refresh: refreshPermissions) }
-                if trigger != TriggerKey.optionSpace.rawValue && !status.inputMonitoring {
-                    PermissionRow(kind: .inputMonitoring, granted: false, refresh: refreshPermissions)
+                if !Permissions.isGranted(.microphone) {
+                    PermissionRow(kind: .microphone) { Permissions.request(.microphone, then: refreshPermissions) }
                 }
-                if trigger == TriggerKey.fn.rawValue && FnKeySetting.isDoNothing != true {
-                    KeyboardSettingRow(doNothing: FnKeySetting.isDoNothing)
-                }
-                if app.hotkeyConflict {
-                    Text(app.conflictHint).foregroundStyle(.orange)
-                } else if let hint = app.keyHint {
-                    Text("Use ⌥ Space now. \(hint)").foregroundStyle(.secondary)
-                }
-                Button("Run setup again") { app.showOnboarding() }
+                OptionalRows(refresh: refreshPermissions)
+                if let problem = app.keyProblem { Text("\(problem).").foregroundStyle(.secondary) }
+                Button("Try dictation…") { app.showCard() }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Speech model")

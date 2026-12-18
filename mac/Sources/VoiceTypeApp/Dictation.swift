@@ -12,7 +12,8 @@ final class Dictation {
     enum State { case idle, listening, transcribing, polishing }
 
     struct Target {
-        let testing: Bool
+        /// The first-run card's box: practice, so never pasted into another app or saved to History.
+        let onCard: Bool
         let appName: String?
         let bundleID: String?
         let category: AppCategory
@@ -73,6 +74,7 @@ final class Dictation {
     }
 
     var isRecording: Bool { recorder != nil }
+    var isRecordingOnCard: Bool { isRecording && target?.onCard == true }
 
     /// Decode chunks for the current engine (the sherpa-onnx Whisper token workaround is skipped for whisper.cpp).
     private func plan(_ samples: [Float], _ segments: [Segment]?) -> [[Float]] {
@@ -93,7 +95,7 @@ final class Dictation {
 
     /// Starts recording (provisionally). Returns false and reports why if it can't.
     @discardableResult
-    func begin(testing: Bool) -> Bool {
+    func begin(onCard: Bool) -> Bool {
         guard state == .idle, recorder == nil else {
             if recorder == nil { onBusy?() }
             return false
@@ -147,7 +149,7 @@ final class Dictation {
         // take a moment when the app in front is busy.
         let category = AppStyleMap.category(bundleID: front?.bundleIdentifier)
         let ctx = Inserter.focusedContext()
-        target = Target(testing: testing, appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
+        target = Target(onCard: onCard, appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
                         style: AppSettings.styleChoice(category),
                         startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
         readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
@@ -351,7 +353,7 @@ final class Dictation {
                 guard gen == self.generation else { return }
                 if result.text.isEmpty { self.done(gen) { self.onMessage?("Didn't catch that") }; return }
                 PerfLog.shared.annotateLatest(polishMillis: polishOn ? result.polishMillis : -1, note: result.fallbackReason)
-                if UserDefaults.standard.bool(forKey: Key.history) {
+                if UserDefaults.standard.bool(forKey: Key.history), !target.onCard {
                     self.history.add(.init(date: Date(), text: result.text, raw: raw, engine: spec.kind.rawValue, polished: result.polished,
                                            app: target.appName, style: result.polished ? target.style.title : nil,
                                            audioMillis: audioMillis, handsFree: handsFree))

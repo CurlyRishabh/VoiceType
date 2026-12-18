@@ -20,7 +20,7 @@ enum Key {
     static let trigger = "trigger"              // fn | right_option | option_space
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
     static let flowBarIdle = "flow_bar_idle"    // show the idle sliver (off unless turned on in Advanced)
-    static let onboardingDone = "onboarding_done"
+    static let firstRunDone = "onboarding_done" // the name 1.5 saved: a finished setup stays finished
     static let meetingShortcut = "meeting_shortcut"          // ⌃⌥R starts and stops a meeting recording (off by default: apps use it)
     static let meetingMaxMinutes = "meeting_max_minutes"     // 30 | 60 | 120 | 180
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep
@@ -44,12 +44,13 @@ enum AppSettings {
     static let d = UserDefaults.standard
 
     static func registerDefaults() {
+        d.removeObject(forKey: "onboarding_step") // 1.5's setup wizard kept its page here; nothing reads it
         d.register(defaults: [
             Key.language: "en", Key.translate: false, Key.englishEngine: EngineKind.hindiEnglish.rawValue, Key.script: "latin",
             Key.fillers: true, Key.corrections: true, Key.commands: true,
             Key.capitalize: true, Key.finalPunct: true, Key.polish: true,
             Key.history: true, Key.keepRecordings: false,
-            Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.onboardingDone: false,
+            Key.trigger: "fn", Key.flowBarIdle: false, Key.handsFreeShortcut: false, Key.sounds: true, Key.firstRunDone: false,
             Key.meetingShortcut: false, Key.meetingMaxMinutes: MeetingLimit.defaultMinutes, Key.meetingCallDetection: "ask", Key.meetingLanguage: "auto", Key.learnCorrections: true, Key.screenNames: true, Key.muteSpeakers: false, Key.muteCallMic: false, Key.meetingSpeakers: true, Key.meetingRememberVoices: true, Key.meetingScreenNames: true,
             Key.meetingHideFromCapture: true, Key.meetingEchoFilter: true, Key.meetingConsentShown: false,
             Key.style(.messages): StyleChoice.casual.rawValue, Key.style(.email): StyleChoice.formal.rawValue,
