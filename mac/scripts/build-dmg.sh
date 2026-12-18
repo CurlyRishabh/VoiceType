@@ -119,6 +119,7 @@ package() {
   cp -R "$APP" "$stage/"
   ln -s /Applications "$stage/Applications"
   cp README.md "$stage/Read Me.md"
+  cp "Resources/Open VoiceType the first time.txt" "$stage/"
   hdiutil create -volname "VoiceType" -srcfolder "$stage" -ov -format "$format" "$image" >/dev/null
   rm -rf "$stage"
   echo "==> done: $image ($(stat -f %z "$image") bytes)"

@@ -1,0 +1,16 @@
+Open VoiceType the first time
+=============================
+
+1. Drag VoiceType to Applications.
+   No admin rights on this Mac? Drag it to ~/Applications, the Applications
+   folder in your home folder (make it if it is not there).
+2. Open VoiceType from there, not from this disk image.
+3. macOS says it cannot verify the developer. This is expected: click Done.
+4. Open System Settings > Privacy & Security. In the Security section, click
+   Open Anyway, then confirm with your password or Touch ID.
+5. Allow the microphone.
+6. Hold fn and speak. Release, and your words appear.
+
+macOS asks for steps 3 and 4 only once.
+
+VoiceType has no network access. macOS enforces this, not the app.

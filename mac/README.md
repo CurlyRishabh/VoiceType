@@ -16,13 +16,29 @@ Needs an Apple-silicon Mac (M1 or newer) on macOS 15+.
 | [VoiceType-lite.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) | ~22 MB | App only. Reuse an installed model or import one. |
 | `brew install --cask curlyrishabh/tap/voicetype` | Lite + 574 MB once | Homebrew installs Whisper separately. |
 
-1. Drag VoiceType from the disk image to **Applications**. On a company Mac without admin rights, use `~/Applications`.
-2. Open the installed copy, not the disk image. If macOS cannot verify the developer, use **System Settings → Privacy & Security → Open Anyway**.
-3. In Setup, choose English, हिंदी or Both. For Hindi, select Latin or Devanagari. Allow the microphone.
-4. Only if Setup shows a missing model, click **Download** in your browser and **Import…** the downloaded `ggml-large-v3-turbo-q5_0.bin` (574 MB).
-5. Hold the key shown in Setup to try dictation. **fn** is the default. Before Input Monitoring, VoiceType tries **⌥ Space** instead.
-   If another app owns that shortcut, release it there or enable Input Monitoring for **fn** or **Right ⌥**.
-   Setup displays the result directly. Outside Setup, allow Accessibility for auto-paste or press **⌘V** yourself.
+1. Open the disk image and drag VoiceType to **Applications**.
+   No admin rights on this Mac? Drag it to `~/Applications`, the Applications folder in your home folder (make it if it is not there).
+2. Open the installed copy, not the disk image. macOS cannot verify the developer, which is expected: click **Done**,
+   open **System Settings → Privacy & Security**, click **Open Anyway** in the Security section, and confirm with your
+   password or Touch ID. macOS asks this once.
+3. A small card opens and macOS asks for the microphone. Click **Allow**.
+4. **Hold fn and speak.** Release, and your words appear on the card. Or click **Start dictation**; it stops when you pause.
+
+That is the whole setup. The same steps are in the disk image, in *Open VoiceType the first time.txt*.
+Menu bar → **Try dictation…** opens the card again at any time.
+
+The card has two small menus: the language (English, हिंदी, English + Hindi; for Hindi, Latin or Devanagari) and
+the dictation key (fn, Right ⌥, ⌥ Space). After your first words it offers two optional upgrades:
+
+* **Use fn in every app.** Outside VoiceType, macOS lets an app see fn and Right ⌥ only with Input Monitoring, and
+  asks you to quit and reopen VoiceType once. Until then, use menu bar → **Start hands-free**, or pick **⌥ Space**,
+  which needs no permission. VoiceType registers ⌥ Space only when you pick it.
+* **Paste automatically.** Without it VoiceType copies the text and you press **⌘V**, which is a complete way to
+  work. From macOS 27.3 the switch is under Privacy & Security → System & App Protection Override; the card lists
+  the steps before it sends you there.
+
+Lite image with no model installed: the card shows **Download · 574 MB** (your browser downloads it, because
+VoiceType has no network access). Drop the downloaded `ggml-large-v3-turbo-q5_0.bin` on the card, or choose it.
 
 The installed full app seeds `~/Library/Application Support/VoiceType/Models` on first launch when the Whisper folder has no model.
 On the same APFS volume, the copy can share disk blocks. Later Lite updates reuse it.
@@ -31,7 +47,8 @@ To switch to Homebrew, move the full app out of Applications first. Run
 In Settings → Speech model, use **Change…** to import a different model or **Use built-in model** to remove the override.
 
 > Rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps. If dictation
-> stops pasting after an update, remove VoiceType from Privacy & Security → Accessibility and add it again.
+> stops pasting after an update, remove VoiceType from Privacy & Security → Accessibility (from macOS 27.3:
+> System & App Protection Override) and add it again. Until then the text is copied and you press ⌘V.
 
 ## Use
 
