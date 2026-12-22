@@ -41,7 +41,7 @@ step now says in green or orange whether its permission really is on. Builds sig
    tap and private aggregate device work inside the App Sandbox with the unchanged entitlements.
 4. Deny System Audio Recording (or switch it off in Privacy & Security → Screen & System Audio
    Recording), record again while audio plays: after ~8 s the notice "Recording your mic only…"
-   with *Turn on* (opens that pane); the pill shows a crossed-out speaker; the Meetings tab card
+   with *Turn on* (opens that pane); the pill shows a crossed-out speaker; the Meetings page card
    shows the orange banner; transcript.md has the "only Me was transcribed" note; Settings →
    Meetings → System audio says "Silent in your last meeting".
 5. With the mic denied: *Start recording* says "Microphone is blocked for VoiceType" and records nothing.
@@ -89,7 +89,7 @@ More than a few reopens in a quiet minute means a loop: note the reason line.
 6. A Multi-Output Device as the default output: Others is still captured (tap-only fallback).
 
 ### 5. Stop paths and recovery
-1. Stop via ⌃⌥R, the flow bar ■, the menu bar item (shows the elapsed time), and the Meetings tab:
+1. Stop via ⌃⌥R, the flow bar ■, the menu bar item (shows the elapsed time), and the Meetings page:
    each shows "Wrapping up…" with a spinner for a few seconds, then "Transcript ready · Open" and a
    macOS notification; both open the meeting.
 2. Close the lid (or Apple menu → Sleep) mid-meeting: after wake, "Transcript ready: stopped when
@@ -120,7 +120,7 @@ More than a few reopens in a quiet minute means a loop: note the reason line.
    (newer capture APIs may ignore the request), note which app.
 3. Notices that arrive while you dictate wait until the dictation is done.
 
-### 7. Meetings tab
+### 7. Meetings page
 1. List: title, "Today at …", length, words, status chip (Recording with a live timer while
    recording, Transcribing, Ready, Failed). Search finds a word from inside a transcript.
 2. While recording, type in the search box and press Return: the recording keeps going. Rename
@@ -142,15 +142,27 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
    → shortcut on: works; off again: does nothing.
 2. With VoiceOver on, ⌃⌥ is VoiceOver's modifier: check whether ⌃⌥R still reaches VoiceType.
 
-### 10. Setup screens and paste
-1. After `reinstall-local.sh`: each setup step shows an orange "…is off" line until its permission
-   is granted, then green. The Models step says "Speech model already installed" (no Download)
-   when the model is there.
-2. Dictate into TextEdit, Slack, Chrome and Notes: the text is pasted, not just copied. If it is
-   only copied, the notice says "Copied, not pasted: allow Accessibility"; check
+### 10. First-run card, main window and paste
+Use the test build, so your own VoiceType keeps its data: quit VoiceType, run
+`FIRSTRUN_TEST=1 scripts/build-dmg.sh`, then open `build/firstrun/VoiceType First Run.app` with
+`VOICETYPE_FIRSTRUN_RESET=1` in its environment. It refuses to start next to the real VoiceType.
+1. The card opens in the middle of the screen and macOS asks for the microphone. **Allow**: the card
+   is in front again without a click, and **Hold fn and speak** works on it. The words show on the
+   card only: not pasted, not in History.
+2. After the first words the card offers *Use fn in every app* and *Paste automatically*. Close it,
+   quit and reopen: it does not come back. Menu bar → *Try dictation…* opens it.
+3. Close the card while it still says it is typing, then reopen it: it is empty.
+4. Right ⌥ as the key: hold it, press the left ⌥ too, release the right one first. The recording ends.
+5. An update that loses a permission: install a build with another signature over a finished one. The
+   card opens once and says macOS forgot it; it does not open again at the next launch.
+6. Main window: ☰ and ⌃⌘S fold the sidebar away; quit and reopen: it
+   stays that way. Make the window narrow: the sidebar goes by itself and comes back when it is wide.
+   ↑ and ↓ move through the pages while the sidebar has the focus, and stay in a text field that has it.
+7. Dictate into TextEdit, Slack, Chrome and Notes: the text is pasted, not just copied. If it is only
+   copied, the notice says "Copied. Press ⌘V to paste"; check
    `~/Library/Application Support/VoiceType/diagnostics.log` (permission state at launch and each
    paste's outcome; no dictated text).
-3. Menu bar → *Play start/stop sounds* toggles the purr/pop (same as Settings › Dictation).
+8. Menu bar → *Play start/stop sounds* toggles the purr/pop (same as Settings › Dictation).
 
 ### 11. Live transcript and notes
 1. While recording, click the flow-bar pill (not Stop) or *Live transcript* on the Meetings card:
@@ -196,12 +208,12 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
 ### 14. Learning from corrections (Settings › Dictation › Learn from my corrections)
 1. Dictate a sentence with a name it gets wrong ("Rishab"), fix the spelling in the field, then
    click elsewhere or send it (Return in Slack / T3 / a browser chat box): "Added “Rishabh” to
-   Dictionary" with *Undo*, and the Dictionary tab shows it at once. Undo removes it. Check in
+   Dictionary" with *Undo*, and the Dictionary page shows it at once. Undo removes it. Check in
    TextEdit, Notes, Slack, a browser and T3 Code (Electron apps used to learn nothing).
 2. Two dictations into the same chat box, then fix a word in the first one: still learned. Also
    with text already on a line above (type "Hi.", Shift+Return, then dictate).
 3. Fix a word the Dictionary itself typed (a learned "Kritnat" fixed to "Kritant"): the entry
-   changes ("Kreta nt → Kritant"), no second one. Undo, or deleting an entry in the Dictionary tab,
+   changes ("Kreta nt → Kritant"), no second one. Undo, or deleting an entry on the Dictionary page,
    means the same fix isn't learned again.
 4. Rewriting a word into a different one ("report" → "invoice"), adding or deleting words, a
    word half retyped ("Rishab" → "Rish"), or editing text before the dictation adds nothing.
@@ -243,11 +255,11 @@ and `tailSeconds` are recorded (also in Settings → Advanced → Debug as "meet
    and it quits; dictation types once.
 
 ### 18. Snippets, Scratchpad, names on screen, History
-1. Snippets tab: "insert date" and "insert time" are there. Dictate "insert date" alone: only the
+1. Snippets page: "insert date" and "insert time" are there. Dictate "insert date" alone: only the
    date is typed ("25 November 2026"), no full stop. "Here is my email, thanks" with a "my email"
    snippet: the address replaces the cue. "my emails" isn't a cue. Add from an example chip, edit
    (pencil) and delete work; the same cue twice replaces the old one.
-2. Scratchpad: menu bar → *New Scratchpad note* opens the tab with the cursor in a new note;
+2. Scratchpad: menu bar → *New Scratchpad note* opens the page with the cursor in a new note;
    dictate into it; quit and reopen: the note is there. Empty notes aren't kept. Search filters.
 3. Names on screen: in a Slack DM with someone whose name Whisper gets wrong, dictate their name:
    spelled as on screen. diagnostics.log says "screen names: N from M texts in X ms" (never the

@@ -1,24 +1,36 @@
 import AppKit
 import AVFoundation
 import Charts
+import Combine
 import SwiftUI
 import VoiceTypeCore
 
-/// Tabs + shared view state (ObservableObject instead of @State: the Command Line Tools toolchain
+/// Pages + shared view state (ObservableObject instead of @State: the Command Line Tools toolchain
 /// has no SwiftUI macro plugin).
 final class MainModel: ObservableObject {
-    enum Section: Int, CaseIterable, Identifiable {
-        case home, history, scratchpad, meetings, dictionary, snippets, styles
-        var id: Int { rawValue }
+    enum Section: CaseIterable, Identifiable {
+        case home, meetings, dictionary, history, scratchpad, snippets, styles
+        var id: Self { self }
         var title: String {
             switch self {
             case .home: return "Home"
-            case .history: return "History"
-            case .scratchpad: return "Scratchpad"
             case .meetings: return "Meetings"
             case .dictionary: return "Dictionary"
+            case .history: return "History"
+            case .scratchpad: return "Scratchpad"
             case .snippets: return "Snippets"
             case .styles: return "Styles"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .home: return "house"
+            case .meetings: return "person.2"
+            case .dictionary: return "book.closed"
+            case .history: return "clock.arrow.circlepath"
+            case .scratchpad: return "square.and.pencil"
+            case .snippets: return "text.quote"
+            case .styles: return "wand.and.stars"
             }
         }
     }
@@ -53,48 +65,50 @@ final class MainModel: ObservableObject {
     @Published var confirmDeleteMeeting = false
 }
 
-/// The main window's toolbar: the four tabs in the middle, Settings on the right.
-final class MainToolbar: NSObject, NSToolbarDelegate {
-    private static let tabs = NSToolbarItem.Identifier("tabs")
+/// The main window: a sidebar that the ☰ button folds away, and the page.
+/// An AppKit split view, so macOS gives it the usual sidebar (full height, remembered width and state,
+/// slides over the page when the window is narrow) and SwiftUI only draws the two sides.
+final class MainSplitController: NSSplitViewController, NSToolbarDelegate {
+    private static let menu = NSToolbarItem.Identifier("menu")
     private static let settings = NSToolbarItem.Identifier("settings")
+
+    /// Room for a meeting's row of buttons. A window too narrow for this and the sidebar folds the
+    /// sidebar away by itself, and brings it back when there is room again.
+    static let pageWidth: CGFloat = 720
 
     private let model: MainModel
     private let onSettings: () -> Void
-    private let segments: NSSegmentedControl
+    private var pageTitle: AnyCancellable?
 
-    init(model: MainModel, onSettings: @escaping () -> Void) {
+    init(app: AppDelegate, model: MainModel, onSettings: @escaping () -> Void) {
         self.model = model
         self.onSettings = onSettings
-        segments = NSSegmentedControl(labels: MainModel.Section.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-        super.init()
-        segments.target = self
-        segments.action = #selector(pick)
-        segments.setAccessibilityLabel("Sections")
-        segments.selectedSegmentBezelColor = Mist.accentNS
-        sync()
+        super.init(nibName: nil, bundle: nil)
+        let sidebar = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: SidebarView(model: model)))
+        sidebar.minimumThickness = 180
+        sidebar.maximumThickness = 240
+        let page = NSSplitViewItem(viewController: NSHostingController(rootView: MainView(app: app, model: model)))
+        page.minimumThickness = Self.pageWidth
+        splitViewItems = [sidebar, page]
+        splitView.autosaveName = "VoiceTypeSidebar"
     }
 
-    func attach(to window: NSWindow) {
-        let toolbar = NSToolbar(identifier: "VoiceTypeMain")
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
+
+    func attachToolbar(to window: NSWindow) {
+        // The page's name in the title bar: with the sidebar folded away it says where you are.
+        pageTitle = model.$section.sink { [weak window] in window?.title = $0.title }
+        let toolbar = NSToolbar(identifier: "VoiceTypeMainV2")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
-        toolbar.centeredItemIdentifiers = [Self.tabs]
         window.toolbar = toolbar
         window.toolbarStyle = .unified
-        window.titleVisibility = .hidden
-    }
-
-    /// Shows the model's tab as selected (after the tab was changed from code).
-    func sync() { segments.selectedSegment = model.section.rawValue }
-
-    @objc private func pick() {
-        if let s = MainModel.Section(rawValue: segments.selectedSegment) { model.section = s }
     }
 
     @objc private func openSettings() { onSettings() }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.tabs, .flexibleSpace, Self.settings]
+        [.flexibleSpace, Self.menu, .sidebarTrackingSeparator, .flexibleSpace, Self.settings]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -103,21 +117,46 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
+        item.isBordered = true
+        item.target = self
         switch id {
-        case Self.tabs:
-            item.label = "Sections"
-            item.view = segments
+        case Self.menu:
+            item.label = "Sidebar"
+            item.toolTip = "Show or hide the sidebar (⌃⌘S)"
+            item.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Show or hide the sidebar")
+            item.action = #selector(toggleSidebar)
         case Self.settings:
             item.label = "Settings"
-            item.toolTip = "Settings"
+            item.toolTip = "Settings (⌘,)"
             item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-            item.isBordered = true
-            item.target = self
             item.action = #selector(openSettings)
         default:
             return nil
         }
         return item
+    }
+}
+
+/// The pages: the ones you come back to on top, then the two that change what is typed.
+private struct SidebarView: View {
+    @ObservedObject var model: MainModel
+
+    var body: some View {
+        // A click on empty space clears a List's selection: the page stays.
+        List(selection: Binding<MainModel.Section?>(get: { model.section }, set: { if let s = $0 { model.section = s } })) {
+            rows([.home, .meetings, .dictionary, .history, .scratchpad])
+            Section("Writing") { rows([.snippets, .styles]) }
+        }
+        .listStyle(.sidebar)
+        .tint(Mist.accent)
+    }
+
+    private func rows(_ pages: [MainModel.Section]) -> some View {
+        ForEach(pages) { page in
+            // The weight on the text itself: macOS makes the selected row bold and leaves it bold when
+            // the page changes from code ("See all", a notification).
+            Label { Text(page.title).fontWeight(.regular) } icon: { Image(systemName: page.symbol) }.tag(page)
+        }
     }
 }
 
@@ -141,10 +180,14 @@ struct MainView: View {
             // Cap the readable width and centre it, so full screen doesn't stretch rows and tiles edge to edge.
             .frame(maxWidth: 980, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity)
-            Divider()
-            StatusFooter(app: app, model: model).background(Mist.bar)
+            // Home starts with the same status in its own card.
+            if model.section != .home {
+                Divider()
+                StatusFooter(app: app, model: model).background(Mist.bar)
+            }
         }
-        .frame(minWidth: 720, minHeight: 480) // room for the seven tabs in the toolbar
+        .frame(minWidth: MainSplitController.pageWidth, minHeight: 480)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh += 1 }
         .background(Mist.window)
         .tint(Mist.accent)
     }
@@ -182,11 +225,11 @@ private struct HomeView: View {
                     HStack {
                         Text("Recent").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
                         Spacer()
-                        Button("See all") { app.showMainWindow(.history) }.buttonStyle(.link)
+                        Button("See all") { model.section = .history }.buttonStyle(.link).foregroundStyle(Mist.accent)
                     }
                     VStack(spacing: 0) {
                         ForEach(history.items.prefix(3)) { item in
-                            HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
+                            HistoryRow(item: item, model: model, showsDay: true, onDelete: { history.delete(item) })
                         }
                     }
                     .padding(4)
@@ -228,7 +271,7 @@ private struct StatusCard: View {
                 Text(problem ?? (app.isPaused ? "Paused" : "Ready")).font(.system(size: 15, weight: .semibold))
                 Text(problem != nil ? (app.firstRun.blocker != nil ? "Open Try dictation to see what to do." : "You can also start hands-free from the menu bar.")
                      : app.isPaused ? "\(TriggerKey.current.short) is off for up to an hour. \(SpeechModelInfo.name(app)) is loaded."
-                     : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)), runs only on this Mac.")
+                     : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)) runs only on this Mac.")
                     .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -263,7 +306,9 @@ private struct Dashboard: View {
                     StatTile(label: "Words · 7 days", value: s.words.formatted())
                     // wpm needs dictations with a known length; older history has none.
                     StatTile(label: "Speaking pace", value: s.wordsPerMinute > 0 ? "\(s.wordsPerMinute) wpm" : "—")
-                    StatTile(label: "Saved vs typing", value: "\(s.minutesSaved) min")
+                        .help("Your words per minute. Shows after a few seconds of dictation.")
+                    StatTile(label: "Saved vs typing", value: s.savedText)
+                        .help("Compared with typing the same words at 45 words per minute.")
                     StatTile(label: "Streak", value: "\(streak) day\(streak == 1 ? "" : "s")")
                 }
                 HStack(alignment: .top, spacing: 10) {
@@ -383,7 +428,6 @@ private struct StatusFooter: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh += 1 }
     }
 }
 
@@ -461,14 +505,19 @@ private struct HistoryView: View {
 private struct HistoryRow: View {
     let item: HistoryStore.Item
     @ObservedObject var model: MainModel
+    /// On Home the rows have no day heading above them.
+    var showsDay = false
     let onDelete: () -> Void
     private var hovering: Bool { model.hoveredHistory == item.id }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(item.date.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 12).monospacedDigit()).foregroundColor(.secondary)
-                .frame(width: 64, alignment: .leading).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                if showsDay { Text(day) }
+                Text(item.date.formatted(date: .omitted, time: .shortened))
+            }
+            .font(.system(size: 12).monospacedDigit()).foregroundColor(.secondary)
+            .frame(width: 64, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.text).font(.system(size: 14)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !meta.isEmpty { Text(meta).font(.system(size: 12)).foregroundColor(.secondary) }
@@ -489,6 +538,12 @@ private struct HistoryRow: View {
             Divider()
             Button("Delete", role: .destructive, action: onDelete)
         }
+    }
+
+    private var day: String {
+        if Calendar.current.isDateInToday(item.date) { return "Today" }
+        if Calendar.current.isDateInYesterday(item.date) { return "Yesterday" }
+        return item.date.formatted(.dateTime.day().month(.abbreviated))
     }
 
     /// "Slack · Casual · hands-free 0:42"
@@ -888,7 +943,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingShortcut) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Meeting shortcut: \(KeyMonitor.meetingShortcutTitle)")
-                    Text("Starts and stops a meeting recording from any app, which then no longer gets ⌃⌥R (in JetBrains IDEs it is Run…). Recording is also in the menu bar and the Meetings tab.")
+                    Text("Starts and stops a meeting recording from any app, which then no longer gets ⌃⌥R (in JetBrains IDEs it is Run…). Recording is also in the menu bar and on the Meetings page.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }

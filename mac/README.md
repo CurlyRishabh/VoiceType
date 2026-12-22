@@ -46,8 +46,8 @@ To switch to Homebrew, move the full app out of Applications first. Run
 `brew install --cask --adopt curlyrishabh/tap/voicetype` to adopt an identical model. Back up custom models before switching.
 In Settings → Speech model, use **Change…** to import a different model or **Use built-in model** to remove the override.
 
-> Rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps. If dictation
-> stops pasting after an update, remove VoiceType from Privacy & Security → Accessibility (from macOS 27.3:
+> Updated or rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps, and may
+> forget them. The card then opens once and says which one. Remove VoiceType from Privacy & Security → Accessibility (from macOS 27.3:
 > System & App Protection Override) and add it again. Until then the text is copied and you press ⌘V.
 
 ## Use
@@ -64,10 +64,12 @@ In Settings → Speech model, use **Change…** to import a different model or *
 * The **flow bar** at the bottom of the screen appears only while you dictate: level bars while you
   talk, a timer with ✕ and ■ in hands-free mode, "Typing…", or a one-line notice with a **Fix**
   button. (Want a small sliver there when idle too? Settings → Advanced → *Show the flow bar when idle*.)
-* The **VoiceType window** (menu bar → *Open VoiceType…*) has tabs for **History** (search and
-  re-copy what you said), **Scratchpad** (quick notes you can dictate into; menu bar → *New
-  Scratchpad note*), **Meetings** (see [Meeting transcription](#meeting-transcription)),
-  **Dictionary**, **Snippets** and **Styles**. The gear button opens **Settings**.
+* The **VoiceType window** (menu bar → *Open VoiceType…*) has a sidebar: **Home** (status and your
+  week), **Meetings** (see [Meeting transcription](#meeting-transcription)), **Dictionary**,
+  **History** (search and re-copy what you said), **Scratchpad** (quick notes you can dictate into;
+  menu bar → *New Scratchpad note*), and under *Writing*, **Snippets** and **Styles**. The **☰**
+  button or **⌃⌘S** hides the sidebar, and VoiceType remembers that. The gear, or **⌘,**, opens
+  **Settings**.
 * **Snippets**: say a short cue ("my calendar link") and the saved text is typed instead, exactly
   as saved. `{date}`, `{time}` and `{day}` are filled in; "insert date" and "insert time" come ready.
 * Long hands-free dictations are transcribed sentence by sentence while you talk, so the text is
@@ -103,7 +105,7 @@ VoiceType can also record a meeting (Zoom, Meet, Teams, Slack huddles: any app) 
 on the Mac, with no bot joining the call and nothing uploaded. It is a transcript only: paste it
 into Claude or Codex for a summary (**Copy for AI** adds the instructions).
 
-**Start / stop:** the menu bar (*Start meeting recording*), the **Meetings** tab's *Start
+**Start / stop:** the menu bar (*Start meeting recording*), the **Meetings** page's *Start
 recording*, the call card, or **⌃⌥R** from any app once it is on in Settings → Meetings. While it records, the flow bar shows a pulsing red dot, the
 time, a two-tone level meter (white = you, teal = the others) and a ■ button; hover it for the
 title and word count. Dictation keeps working during a meeting; the bar returns to the meeting
@@ -155,7 +157,7 @@ afterwards.
 | `meeting.json` | Title, start/end, status, length, decode time, real-time factor, stop reason, system-audio state, word count, failed parts |
 | `mic.wav`, `system.wav` | The audio, while recording. Deleted once the transcript is saved unless **Keep audio after transcription** is on (about 115 MB per channel per hour). Always kept when part of the meeting couldn't be transcribed |
 
-**The Meetings tab** lists them (title, date, length, words, Recording / Transcribing / Ready /
+**The Meetings page** lists them (title, date, length, words, Recording / Transcribing / Ready /
 Partial (some parts couldn't be transcribed; audio kept) / Failed, search over titles and
 transcripts). A meeting opens with an editable title, the
 transcript with timestamps and speakers, find (with next/previous), **Copy transcript**, **Copy

@@ -34,7 +34,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var statusItem: NSStatusItem!
     private let mainModel = MainModel()
     private let cardModel = CardModel()
-    private lazy var mainToolbar = MainToolbar(model: mainModel) { [weak self] in self?.showSettings() }
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var cardWindow: NSWindow?
@@ -225,6 +224,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        submenu("View", [
+            item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
         ])
         let window = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         let windowMenu = NSMenu(title: "Window")
@@ -792,7 +794,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.addItem(item("New Scratchpad note", #selector(newScratchpadNote)))
         menu.addItem(item("Meetings…", #selector(openMeetings)))
         menu.addItem(item("Try dictation…", #selector(openCard)))
-        menu.addItem(item("Open VoiceType…", #selector(openMain), key: ","))
+        menu.addItem(item("Open VoiceType…", #selector(openMain)))
+        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
@@ -957,19 +960,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         w.makeKeyAndOrderFront(nil)
     }
 
-    /// Home, History, Dictionary and Styles, with the tabs in the toolbar.
+    /// The window with the sidebar, on the page it was left on or on `section`.
     func showMainWindow(_ section: MainModel.Section? = nil) {
         if let section { mainModel.section = section }
         if mainWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            w.title = "VoiceType"
-            w.contentViewController = NSHostingController(rootView: MainView(app: self, model: mainModel))
-            w.setContentSize(NSSize(width: 760, height: 620))
-            mainToolbar.attach(to: w)
+            let size = NSSize(width: 940, height: 640)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let split = MainSplitController(app: self, model: mainModel) { [weak self] in self?.showSettings() }
+            w.contentViewController = split
+            split.attachToolbar(to: w)
+            w.setContentSize(size)
             w.isReleasedWhenClosed = false
             w.center()
-            w.setFrameAutosaveName("VoiceTypeMainV2") // V2: the redesigned, smaller window
+            w.setFrameAutosaveName("VoiceTypeMainV3") // V3: wider, with the sidebar
             mainWindow = w
             // Live drafts only while the window can be seen (closed, minimised or covered: none).
             NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
@@ -979,7 +983,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self?.meetings.mainWindowVisible(false)
             }
         }
-        mainToolbar.sync()
         mainModel.refresh += 1
         mainWindow.map(showOnCurrentSpace)
         // Shown now, unless it opens fully covered: the occlusion state settles on the next turn.

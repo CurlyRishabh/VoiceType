@@ -206,6 +206,32 @@ struct AppStyleTests {
         #expect(UsageStats.topApps(entries, now: now) == [.init(app: "Slack", percent: 83), .init(app: "Mail", percent: 17)])
     }
 
+    /// The week's total, its chart and the top apps count the same calendar days.
+    @Test func weekTotalMatchesTheChart() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_000_000)  // 13:46 UTC
+        let day: TimeInterval = 24 * 3600
+        let first = cal.startOfDay(for: now).addingTimeInterval(-6 * day)
+        let entries = [
+            UsageStats.Entry(date: now, text: "today", audioMillis: nil, app: "Slack"),
+            UsageStats.Entry(date: first, text: "first day", audioMillis: nil, app: "Slack"),
+            // Under 168 hours ago, but on the day before the chart's first bar.
+            UsageStats.Entry(date: first.addingTimeInterval(-60), text: "the day before that", audioMillis: nil, app: "Mail"),
+        ]
+        let chart = UsageStats.wordsPerDay(entries, now: now, calendar: cal).reduce(0) { $0 + $1.words }
+        #expect(chart == 3)
+        #expect(UsageStats.lastSevenDays(entries, now: now, calendar: cal).words == chart)
+        #expect(UsageStats.topApps(entries, now: now, calendar: cal) == [.init(app: "Slack", percent: 100)])
+    }
+
+    @Test func savedTimeSaysWhatItKnows() {
+        #expect(UsageStats(words: 6, speakingMinutes: 0, timedWords: 0).savedText == "—")      // no length known
+        #expect(UsageStats(words: 6, speakingMinutes: 0.03).savedText == "<1 min")
+        #expect(UsageStats(words: 6, speakingMinutes: 1).savedText == "0 min")                 // slower than typing
+        #expect(UsageStats(words: 900, speakingMinutes: 6).savedText == "14 min")
+    }
+
     @Test func personalBests() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!
