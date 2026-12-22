@@ -21,6 +21,7 @@ enum Permissions {
         }
 
         fileprivate var askedKey: String { "asked_\(rawValue)" }
+        fileprivate var hadKey: String { "had_\(rawValue)" }
     }
 
     static var microphone: FirstRun.Microphone {
@@ -39,6 +40,19 @@ enum Permissions {
         case .inputMonitoring: return KeyMonitor.hasInputMonitoring
         }
     }
+
+    /// Notes which optional permissions are on, so that a later build knows when macOS forgot one.
+    /// Version 1.5 kept no such note: there, a finished setup that had asked stands for it.
+    static func remember(finishedSetup: Bool) {
+        let d = UserDefaults.standard
+        for kind in [Kind.accessibility, .inputMonitoring] {
+            if isGranted(kind) { d.set(true, forKey: kind.hadKey) }
+            else if d.object(forKey: kind.hadKey) == nil { d.set(finishedSetup && hasAsked(kind), forKey: kind.hadKey) }
+        }
+    }
+
+    /// On before, off now.
+    static func isLost(_ kind: Kind) -> Bool { !isGranted(kind) && UserDefaults.standard.bool(forKey: kind.hadKey) }
 
     /// True once VoiceType has asked, so it is already in the list in System Settings.
     static func hasAsked(_ kind: Kind) -> Bool {

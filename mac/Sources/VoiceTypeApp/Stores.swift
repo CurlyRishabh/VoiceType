@@ -21,6 +21,7 @@ enum Key {
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
     static let flowBarIdle = "flow_bar_idle"    // show the idle sliver (off unless turned on in Advanced)
     static let firstRunDone = "onboarding_done" // the name 1.5 saved: a finished setup stays finished
+    static let lostPermissionShown = "lost_permission_shown" // the build whose card said that an update lost a permission
     static let meetingShortcut = "meeting_shortcut"          // ⌃⌥R starts and stops a meeting recording (off by default: apps use it)
     static let meetingMaxMinutes = "meeting_max_minutes"     // 30 | 60 | 120 | 180
     static let meetingAudioDays = "meeting_audio_days"       // AudioRetention: 0 delete now, N days, -1 keep
@@ -214,21 +215,29 @@ final class ModelStore {
         if let first = ModelLayout.whisperCpp(whisper), first != ModelLayout.whisperCpp(whisper, checkSize: true) {
             NSLog("VoiceType: ignoring incomplete user Whisper model")
         }
-        if roots.bundledWhisper != nil {
-            let info = Bundle.main.infoDictionary
-            let version = info?["CFBundleShortVersionString"] as? String ?? ""
-            let number = info?["CFBundleVersion"] as? String ?? ""
-            let exe = try? Bundle.main.executableURL?.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let build = "\(version)-\(number)-\(exe?.fileSize ?? 0)-\(exe?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-            do { try roots.seedWhisper(build: build, bundlePath: Bundle.main.bundlePath) }
-            catch { NSLog("VoiceType: could not seed the speech model; using the available model") }
-        }
         // Keep multi-hundred-MB models out of Time Machine / backups.
         var r = root
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? r.setResourceValues(values)
     }
+
+    /// The full app shares its model with later Lite updates and Homebrew. Not on the main thread: from
+    /// another disk this copies 574 MB, and the bundled model already works meanwhile.
+    func shareBundledModel() {
+        guard roots.bundledWhisper != nil else { return }
+        do { try roots.seedWhisper(build: Self.buildStamp, bundlePath: Bundle.main.bundlePath) }
+        catch { NSLog("VoiceType: could not share the built-in speech model; using it from the app") }
+    }
+
+    /// Different for every build, also for two builds of one version.
+    static let buildStamp: String = {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        let number = info?["CFBundleVersion"] as? String ?? ""
+        let exe = try? Bundle.main.executableURL?.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return "\(version)-\(number)-\(exe?.fileSize ?? 0)-\(exe?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+    }()
 
     /// One-time move of models imported into the container (1.0) to the shared folder. Same disk, so
     /// it's a rename, not a copy. Files already in the shared folder win; leftovers are removed.

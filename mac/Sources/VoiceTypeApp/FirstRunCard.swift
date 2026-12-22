@@ -46,7 +46,11 @@ final class CardModel: ObservableObject {
         let state = Snapshot(status: app.firstRun, key: app.activeKey, monitoring: Permissions.isGranted(.inputMonitoring),
                              paste: paste, fn: TriggerKey.current == .fn ? FnKeySetting.isDoNothing : nil)
         if paste, pasteSteps { pasteSteps = false }
-        if state != previous { previous = state; refresh += 1 }
+        if state != previous {
+            previous = state
+            refresh += 1
+            Permissions.remember(finishedSetup: state.status.complete) // just allowed: known before the next update
+        }
         if state.status.asksMicrophone, !askedMicrophone {
             askedMicrophone = true
             Permissions.request(.microphone) { [weak self, weak app] in
@@ -71,6 +75,12 @@ struct PermissionRow: View {
     }
 
     private var detail: String {
+        if Permissions.isLost(kind) {
+            // The new list of macOS 27.3 opens with its own steps; the old lists keep a dead entry.
+            return kind == .accessibility && Permissions.usesProtectionOverride
+                ? "macOS forgot this after an update. Allow it again."
+                : "macOS forgot this after an update. Remove VoiceType from the list (−), then allow it again."
+        }
         switch kind {
         case .microphone: return "Required for dictation. Audio stays on this Mac."
         case .accessibility: return "Now the text is copied and you press ⌘V."
@@ -93,8 +103,8 @@ struct PermissionRow: View {
 struct KeyboardSettingRow: View {
     var body: some View {
         HStack {
-            Label("Set “Press fn key to” to Do Nothing", systemImage: "keyboard")
-                .foregroundStyle(FnKeySetting.isDoNothing == false ? Color.orange : .secondary)
+            Label("If fn opens emoji, set “Press fn key to” to Do Nothing.", systemImage: "keyboard")
+                .foregroundStyle(.secondary)
             Spacer()
             Button("Keyboard Settings…") { FnKeySetting.openKeyboardSettings() }
         }
@@ -169,7 +179,11 @@ struct CardView: View {
             words
             Button(recording ? "Stop" : "Start dictation") { app.menuDictation() }
                 .buttonStyle(.borderedProminent).disabled(status.microphone != .allowed)
-            if status.complete { OptionalRows(app: app, refresh: refresh) }
+            if status.complete {
+                OptionalRows(app: app, refresh: refresh)
+            } else if key == .fn, FnKeySetting.isDoNothing == false {
+                KeyboardSettingRow()
+            }
             footer(key, close: status.complete)
         }
     }

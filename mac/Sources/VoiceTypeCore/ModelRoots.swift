@@ -61,12 +61,12 @@ public struct ModelRoots: Sendable {
         let modified: TimeInterval
         let build: String
 
-        init(_ file: URL, build: String) throws {
+        init(_ file: URL, as name: String? = nil, build: String) throws {
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,
                   let size = attributes[.size] as? Int, let number = attributes[.systemFileNumber] as? UInt64,
                   let date = attributes[.modificationDate] as? Date else { throw CocoaError(.fileReadUnknown) }
-            filename = file.lastPathComponent
+            filename = name ?? file.lastPathComponent
             bytes = size
             inode = number
             modified = date.timeIntervalSinceReferenceDate
@@ -92,23 +92,29 @@ public struct ModelRoots: Sendable {
     }
 
     /// A clone on the same APFS volume. Never replace a user model, even after a failed marker write.
+    /// Safe to interrupt at any step: the bundled model works meanwhile, and the next launch starts over.
     public func seedWhisper(build: String, bundlePath: String, volumeIsReadOnly: (String) -> Bool = volumeIsReadOnly) throws {
         let fm = FileManager.default
         guard !Self.temporaryLocation(bundlePath, volumeIsReadOnly: volumeIsReadOnly), fm.isWritableFile(atPath: user.path), let source = bundledWhisper else { return }
         let folder = dir(.whisper)
         let target = folder.appendingPathComponent(source.lastPathComponent)
         let existing = ModelLayout.files(folder).filter { ModelLayout.accepts(.whisper, $0.lastPathComponent) }
-        if existing.isEmpty {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Self.replace(target, with: source)
-        } else {
-            guard existing.count == 1, let current = existing.first, let seed = matchingSeed(current), seed.build != build else { return }
-            try Self.replace(target, with: source)
-            if current.lastPathComponent.caseInsensitiveCompare(target.lastPathComponent) != .orderedSame {
-                try fm.removeItem(at: current)
-            }
+        if let current = existing.first {
+            guard existing.count == 1, let seed = matchingSeed(current), seed.build != build else { return }
         }
-        try JSONEncoder().encode(Seed(target, build: build)).write(to: marker, options: .atomic)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Copied before anything is removed: a full disk leaves the old model in place. One fixed name,
+        // so a copy that a quit cut short is replaced, not left behind.
+        let staged = folder.appendingPathComponent(".seeding")
+        if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
+        do { try fm.copyItem(at: source, to: staged) } catch {
+            try? fm.removeItem(at: staged)
+            throw error
+        }
+        if let current = existing.first { try fm.removeItem(at: current) }
+        // The marker first (a rename keeps the file's identity): a model without one counts as the user's own.
+        try JSONEncoder().encode(Seed(staged, as: target.lastPathComponent, build: build)).write(to: marker, options: .atomic)
+        try fm.moveItem(at: staged, to: target)
     }
 
     /// Stage alongside the destination. A failed copy must not destroy the installed model.

@@ -69,7 +69,12 @@ enum Recognizers {
     /// sherpa-onnx Whisper. Fast English is always sherpa-onnx Moonshine.
     static func make(_ spec: EngineSpec, roots: ModelRoots) throws -> SpeechRecognizing {
         if let model = whisperCppModel(spec, roots: roots) {
-            return try WhisperCppRecognizer(spec: spec, model: model)
+            do { return try WhisperCppRecognizer(spec: spec, model: model) } catch {
+                // An installed model that is damaged must not stop an app that has a good one inside.
+                guard let builtIn = roots.bundledWhisper, builtIn != model else { throw error }
+                NSLog("VoiceType: the installed speech model did not load; using the built-in one")
+                return try WhisperCppRecognizer(spec: spec, model: builtIn)
+            }
         }
         return try SherpaRecognizer(spec: spec, roots: roots)
     }

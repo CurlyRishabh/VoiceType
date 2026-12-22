@@ -142,4 +142,25 @@ struct FirstRunTests {
             #expect(FirstRun.keyRow(.fn, inputMonitoring: true, fnDoesNothing: fn) == (fn == true ? .hidden : .keyboardSetting))
         }
     }
+
+    /// Right ⌥ released while the left ⌥ is still down is a release.
+    @Test func rightOptionIsReadFromItsOwnBit() {
+        let option: UInt64 = 0x8_0000, left: UInt64 = 0x20, right: UInt64 = 0x40, other: UInt64 = 0x100
+        #expect(TriggerKey.rightOptionDown(flags: option | right | other))
+        #expect(TriggerKey.rightOptionDown(flags: option | left | right))
+        #expect(!TriggerKey.rightOptionDown(flags: option | left | other))
+        #expect(!TriggerKey.rightOptionDown(flags: other))
+        #expect(TriggerKey.rightOptionDown(flags: option)) // from software that sets no side
+    }
+
+    @Test func cardOpensOnceWhenAnUpdateLosesAPermission() {
+        func opens(_ complete: Bool, _ lost: Bool, _ last: String?) -> Bool {
+            FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: "2", lastShownFor: last)
+        }
+        #expect(opens(true, true, nil))
+        #expect(opens(true, true, "1"))
+        #expect(!opens(true, true, "2"))  // said already: not at every launch
+        #expect(!opens(true, false, nil)) // nothing lost
+        #expect(!opens(false, true, nil)) // first run opens by itself
+    }
 }

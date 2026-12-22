@@ -33,4 +33,9 @@ struct AppIdentityTests {
         #expect(AppIdentity.resetFolders(bundleID: AppIdentity.testBundleID, home: home, sandboxHome: home).isEmpty)
         #expect(AppIdentity.resetFolders(bundleID: AppIdentity.testBundleID, home: home, sandboxHome: real).isEmpty)
     }
+
+    @Test func testBuildDoesNotRunNextToTheRealApp() {
+        #expect(AppIdentity.conflicts(AppIdentity.testBundleID) == [AppIdentity.testBundleID, AppIdentity.bundleID])
+        #expect(AppIdentity.conflicts(AppIdentity.bundleID) == [AppIdentity.bundleID])
+    }
 }

@@ -56,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One VoiceType at a time: two copies (an installed one and a fresh build, say) would both
         // hear the key and paste every dictation twice. The one already running wins.
-        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        if let other = AppIdentity.conflicts(Bundle.main.bundleIdentifier).flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:))
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
             Diagnostics.log("second copy started; already running: \(other.bundleURL?.path ?? "?"); quitting")
             NSApp.activate(ignoringOtherApps: true)
@@ -165,13 +165,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         // The card hears the saved key in its own window's events, which needs no Input Monitoring.
         NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
-            guard let self, self.cardWindow?.isKeyWindow == true, !self.cardModel.pasteSteps,
-                  self.firstRun.card == .dictate else { return event }
+            guard let self, self.cardWindow?.isKeyWindow == true,
+                  // A press the card took keeps its release, whatever the card shows by then.
+                  self.dictation.isRecordingOnCard || (!self.cardModel.pasteSteps && self.firstRun.card == .dictate) else { return event }
             return self.keys.cardEvent(event)
         }
 
         installMainMenu()
-        if firstRun.opensAtLaunch { showCard() }
+        modelChanges.async { [models] in models.shareBundledModel() }
+        let complete = firstRun.complete
+        Permissions.remember(finishedSetup: complete)
+        let lost = Permissions.isLost(.accessibility) || Permissions.isLost(.inputMonitoring)
+        if firstRun.opensAtLaunch {
+            showCard()
+        } else if FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: ModelStore.buildStamp,
+                                            lastShownFor: UserDefaults.standard.string(forKey: Key.lostPermissionShown)) {
+            Diagnostics.log("a permission from before this build is off: showing the card")
+            UserDefaults.standard.set(ModelStore.buildStamp, forKey: Key.lostPermissionShown)
+            showCard()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1047,7 +1059,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func cardClosed() {
         cardModel.stop()
-        if dictation.isRecordingOnCard { send(.cancelButton) } // its words would have nowhere to go
+        // Its words would have nowhere to go, or would show up on the card when it opens again.
+        if dictation.isRecordingOnCard { send(.cancelButton) } else if dictation.isBusyOnCard { dictation.cancel() }
         if firstRun.completesOnClose { completeFirstRun() }
     }
 
@@ -1118,7 +1131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Checks and installs a model file or folder: chosen in the Open panel, or dropped on the card.
     func importModel(_ url: URL, _ completion: @escaping (String) -> Void) {
         completion("Checking and copying the model…")
-        changeModel({ self.models.importItem(url) }, completion: completion)
+        changeModel({
+            // A dropped file may need its sandbox access opened; for one from the Open panel this does nothing.
+            let opened = url.startAccessingSecurityScopedResource()
+            defer { if opened { url.stopAccessingSecurityScopedResource() } }
+            return self.models.importItem(url)
+        }, completion: completion)
     }
 
     func changeModel(_ change: @escaping () throws -> String, completion: @escaping (String) -> Void) {

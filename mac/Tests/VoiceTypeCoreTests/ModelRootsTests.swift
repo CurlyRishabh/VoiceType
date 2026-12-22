@@ -112,6 +112,52 @@ struct ModelRootsTests {
         #expect(!FileManager.default.fileExists(atPath: user.appendingPathComponent("whisper/ggml-v3.bin").path))
     }
 
+    /// Every point where a quit or crash can stop the seeding: the next launch ends with one model, known
+    /// as built in, and nothing left over.
+    @Test func interruptedSeedStartsOver() throws {
+        let file = "whisper/ggml-default.bin", marker = "whisper/.seeded-from-bundle", staged = "whisper/.seeding"
+        func seed(_ build: String) throws { try roots.seedWhisper(build: build, bundlePath: "/Applications/VoiceType.app") }
+        func check(_ text: String, _ comment: Comment) throws {
+            #expect(try String(contentsOf: user.appendingPathComponent(file), encoding: .utf8) == text, comment)
+            #expect(roots.isBuiltIn(.whisper), comment)
+            #expect(!FileManager.default.fileExists(atPath: user.appendingPathComponent(staged).path), comment)
+        }
+        defer { try? FileManager.default.removeItem(at: base) }
+        try write(bundle, file, "one")
+        try write(user, staged, "half a cop")
+        #expect(!ModelRoots(user: user).isReady(.whisper)) // the unfinished copy is never used
+        try seed("1")
+        try check("one", "stopped while copying")
+
+        let record = try Data(contentsOf: user.appendingPathComponent(marker))
+        try FileManager.default.moveItem(at: user.appendingPathComponent(file), to: user.appendingPathComponent(staged))
+        #expect(roots.isReady(.whisper)) // the bundled model meanwhile
+        try seed("1")
+        try check("one", "stopped after the marker, before the model")
+
+        try write(bundle, file, "two")
+        try FileManager.default.removeItem(at: user.appendingPathComponent(file))
+        try record.write(to: user.appendingPathComponent(marker))
+        try seed("2")
+        try check("two", "an update stopped after the old model was removed")
+        try write(bundle, file, "three")
+        try seed("3")
+        try check("three", "and later updates still arrive")
+    }
+
+    /// A full disk: the copy fails, the installed model stays.
+    @Test func failedCopyKeepsTheInstalledModel() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = "whisper/ggml-default.bin"
+        let source = try write(bundle, file, "one")
+        try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
+        try roots.seedWhisper(build: "1", bundlePath: "/Applications/VoiceType.app")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: source.path)
+        #expect(throws: (any Error).self) { try roots.seedWhisper(build: "2", bundlePath: "/Applications/VoiceType.app") }
+        #expect(try String(contentsOf: user.appendingPathComponent(file), encoding: .utf8) == "one")
+        #expect(!FileManager.default.fileExists(atPath: user.appendingPathComponent("whisper/.seeding").path))
+    }
+
     @Test func temporaryInstallLocations() {
         let readOnly: (String) -> Bool = { _ in true }, writable: (String) -> Bool = { _ in false }
         // A mounted disk image is read-only; an external drive under /Volumes is not.

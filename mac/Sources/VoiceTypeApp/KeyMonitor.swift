@@ -151,7 +151,7 @@ final class KeyMonitor {
             case kVK_Function:
                 report(event.flags.contains(.maskSecondaryFn), from: .fn, at: time)
             case kVK_RightOption:
-                report(event.flags.contains(.maskAlternate), from: .rightOption, at: time)
+                report(TriggerKey.rightOptionDown(flags: event.flags.rawValue), from: .rightOption, at: time)
             default:
                 break
             }
@@ -172,7 +172,11 @@ final class KeyMonitor {
     /// only while other apps don't hear the saved key, so one press starts one dictation.
     /// Returns nil for ⌥ Space, which must not also be typed.
     func cardEvent(_ event: NSEvent) -> NSEvent? {
-        guard activeKey == nil else { return event }
+        guard activeKey == nil else {
+            // ⌥ Space reaches other apps without Input Monitoring, but esc comes only from here.
+            if !tapRunning, event.type == .keyDown, Int(event.keyCode) == kVK_Escape { onEscape?() }
+            return event
+        }
         if selectedKey == .optionSpace, event.type != .flagsChanged, Int(event.keyCode) == kVK_Space {
             let down = event.type == .keyDown
             // A held Space repeats. With ⌥ let go a moment before Space, a repeat is still this

@@ -45,6 +45,13 @@ public struct FirstRun: Equatable, Sendable {
     /// organisation blocks the microphone.
     public var opensAtLaunch: Bool { !complete }
 
+    /// Without a Developer ID, macOS can take an updated VoiceType for another app and forget what it
+    /// allowed: the key goes quiet with nothing on screen. The card then opens once per build, not at
+    /// every launch, because the user may have switched the permission off on purpose.
+    public static func opensAfterUpdate(complete: Bool, permissionLost: Bool, build: String, lastShownFor: String?) -> Bool {
+        complete && permissionLost && build != lastShownFor
+    }
+
     /// The first words complete first run by themselves.
     public static func completes(_ text: String) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -143,6 +150,15 @@ public enum TriggerKey: String, CaseIterable, Sendable {
         if active { return nil }
         if self == .optionSpace { return "⌥ Space is taken by another app" }
         return inputMonitoring ? "\(short) works after you reopen VoiceType" : "\(short) is off in other apps"
+    }
+
+    /// Whether Right ⌥ is down, from an event's modifier bits. The Option bit alone also stays on while
+    /// the LEFT ⌥ is held, which hid the release and left the microphone open. Events made by other
+    /// software may carry no left or right bit: then the Option bit decides.
+    public static func rightOptionDown(flags: UInt64) -> Bool {
+        let option: UInt64 = 0x8_0000, left: UInt64 = 0x20, right: UInt64 = 0x40 // IOLLEvent.h: NX_DEVICE{L,R}ALTKEYMASK
+        guard flags & option != 0 else { return false }
+        return flags & right != 0 || flags & left == 0
     }
 
     /// The card hears fn and Right ⌥ with no permission. Only an ⌥ Space that another app holds

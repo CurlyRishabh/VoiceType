@@ -75,6 +75,8 @@ final class Dictation {
 
     var isRecording: Bool { recorder != nil }
     var isRecordingOnCard: Bool { isRecording && target?.onCard == true }
+    /// Recording for the card, or still turning that recording into words.
+    var isBusyOnCard: Bool { state != .idle && target?.onCard == true }
 
     /// Silence after speech that ends a hands-free dictation on the card, so its button needs no
     /// second click. The detector itself waits 0.5 s before it calls a pause: about 1.5 s in all.
@@ -121,7 +123,7 @@ final class Dictation {
 
         let front = NSWorkspace.shared.frontmostApplication
         let rec = Recorder(vadModel: models.vadFile)
-        rec.maxDurationMillis = Self.holdLimitMillis
+        rec.stopsAt(Self.holdLimitMillis)
         rec.onLevel = { [weak self] in self?.onLevel?($0) }
         let gen = generation + 1
         generation = gen
@@ -180,8 +182,7 @@ final class Dictation {
     func enterHandsFree() {
         guard let rec = recorder else { return }
         handsFree = true
-        rec.maxDurationMillis = Self.handsFreeLimitMillis
-        if target?.onCard == true { rec.stopAfterSilenceMillis = Self.cardPauseMillis }
+        rec.stopsAt(Self.handsFreeLimitMillis, afterSilence: target?.onCard == true ? Self.cardPauseMillis : nil)
         kept()
     }
 

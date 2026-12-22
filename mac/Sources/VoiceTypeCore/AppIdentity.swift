@@ -7,6 +7,13 @@ public enum AppIdentity {
     /// build-dmg.sh sets the same id and folder name, and fails the build if they differ from these.
     public static let testBundleID = "dev.offline.voicetype.firstrun"
     static let testFolder = "VoiceType First Run"
+    public static let bundleID = "dev.offline.voicetype.mac"
+
+    /// Apps that must not run next to this one: a second copy, and for the test build also the real
+    /// VoiceType, which would hear the same key and save the practice to the owner's History.
+    public static func conflicts(_ bundleID: String?) -> [String] {
+        [bundleID ?? ""] + (isTest(bundleID) ? [Self.bundleID] : [])
+    }
 
     public static func isTest(_ bundleID: String?) -> Bool { bundleID == testBundleID }
 

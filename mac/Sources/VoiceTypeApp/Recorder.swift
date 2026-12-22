@@ -18,9 +18,8 @@ final class Recorder {
     /// A finished VAD speech segment (main thread). Used to transcribe long dictations while they happen.
     var onSegment: ((Segment) -> Void)?
 
-    var maxDurationMillis = 5 * 60_000
-    /// Also stop once speech is followed by this much silence. nil: only the time limit stops it.
-    var stopAfterSilenceMillis: Int?
+    private var maxDurationMillis = 5 * 60_000
+    private var stopAfterSilenceMillis: Int?
 
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "recorder", qos: .userInteractive)
@@ -33,6 +32,15 @@ final class Recorder {
     private var quietSamples = 0
     private var stopped = false
     private var frames = 0
+
+    /// When to stop by itself. `afterSilence`: also once speech is followed by this much silence.
+    /// On the audio queue, which reads both while recording.
+    func stopsAt(_ maxMillis: Int, afterSilence silenceMillis: Int? = nil) {
+        queue.async {
+            self.maxDurationMillis = maxMillis
+            self.stopAfterSilenceMillis = silenceMillis
+        }
+    }
 
     init(vadModel: URL?) {
         vad = vadModel.flatMap(SherpaVAD.init(model:))
