@@ -354,6 +354,10 @@ enum MeetingSpeakers {
                 return nil
             }
             (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+            // They split people too. Prints made for this stay in memory, whatever "Remember voices" says.
+            if count > 1, let printer = SherpaVoicePrinter(model: models.embedding) {
+                (labelled, count) = SpeakerAssign.joined(labelled, prints: voicePrints(labelled, reader: reader, printer: printer, short: true))
+            }
         }
         // One other person: still a voice (1), so it can be named and remembered.
         if count == 1 {
@@ -390,8 +394,9 @@ enum MeetingSpeakers {
         return found
     }
 
-    /// One print per voice: its longest clear stretches (up to 45 s), averaged.
-    static func voicePrints(_ segments: [TranscriptSegment], reader: WavReader, printer: SherpaVoicePrinter) -> [Int: [Float]] {
+    /// One print per voice: its longest clear stretches (up to 45 s), averaged. `short`: a voice with
+    /// only short lines gets a rough one, from all of them in a row.
+    static func voicePrints(_ segments: [TranscriptSegment], reader: WavReader, printer: SherpaVoicePrinter, short: Bool = false) -> [Int: [Float]] {
         let sr = Double(sampleRate)
         var out: [Int: [Float]] = [:]
         let byVoice = Dictionary(grouping: segments.filter { $0.channel == .others && $0.voice != nil }, by: { $0.voice! })
@@ -405,6 +410,7 @@ enum MeetingSpeakers {
                 parts.append((p, s.end - s.start))
                 total += s.end - s.start
             }
+            if parts.isEmpty, short, let p = printer.print(segs.flatMap { reader.read(Int($0.start * sr)..<Int($0.end * sr)) }) { parts = [(p, 1)] }
             let mean = VoiceLibrary.mean(parts)
             if !mean.isEmpty { out[v] = mean }
         }

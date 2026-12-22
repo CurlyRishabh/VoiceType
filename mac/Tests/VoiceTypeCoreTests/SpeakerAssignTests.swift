@@ -53,6 +53,36 @@ import Testing
         #expect(try JSONDecoder().decode(TranscriptSegment.self, from: data).voice == 3)
     }
 
+    func v(_ s: Double, _ e: Double, _ voice: Int?) -> TranscriptSegment { TranscriptSegment(start: s, end: e, channel: .others, text: "x", voice: voice) }
+
+    /// Two people a real call's voice models split into five voices: joined by how alike their
+    /// prints are, numbered again by first appearance.
+    @Test func voicesThatSoundAlikeAreJoined() {
+        let segs = [v(0, 20, 1), v(20, 40, 2), v(40, 60, 3), v(60, 70, 4), v(70, 80, 5), TranscriptSegment(start: 80, end: 90, channel: .me, text: "me")]
+        let prints: [Int: [Float]] = [1: [1, 0.1, 0], 2: [0, 0.2, 1], 3: [0.9, 0.3, 0], 4: [0.8, 0, 0.5], 5: [0.1, 0, 2]]
+        let r = SpeakerAssign.joined(segs, prints: prints)
+        #expect(r.speakers == 2)
+        #expect(r.segments.map(\.voice) == [1, 2, 1, 1, 2, nil])
+        // Prints that are not alike: as found.
+        let apart = SpeakerAssign.joined(Array(segs[0..<2]), prints: [1: [1, 0.1, 0], 2: [0.4, 1, 0]])
+        #expect(apart.speakers == 2)
+        // One person in all of them (a huddle with one other person): one voice.
+        let one = SpeakerAssign.joined(Array(segs[0..<3]), prints: [1: [1, 0.1, 0], 2: [1, 0.4, 0], 3: [0.9, 0.3, 0]])
+        #expect(one.speakers == 1)
+    }
+
+    /// A second or two of a voice gives a rough print: it goes to the voice it is most like. One like
+    /// nobody's is a person when heard for 3 s, "Others" when shorter; so is a voice with no print.
+    @Test func briefVoicesJoinTheNearestPerson() {
+        let segs = [v(0, 200, 1), v(200, 400, 2), v(400, 402, 3), v(402, 404, 4), v(404, 408, 5), v(408, 408.5, 6)]
+        let prints: [Int: [Float]] = [1: [1, 0, 0, 0, 0], 2: [0, 1, 0, 0, 0], 3: [0.5, 0.1, 1, 0, 0], 4: [0.1, 0, 0, 1, 0], 5: [0.1, 0, 0, 0, 1]]
+        let r = SpeakerAssign.joined(segs, prints: prints)
+        #expect(r.segments.map(\.voice) == [1, 2, 1, nil, 3, nil])
+        #expect(r.speakers == 3)
+        // No prints at all (the model did not load): the voices as they were.
+        #expect(SpeakerAssign.joined(segs, prints: [:]).speakers == 6)
+    }
+
     @Test func headerListsNamedSpeakers() {
         var info = MeetingInfo(title: "T", startedAt: Date(timeIntervalSince1970: 0), status: .ready)
         info.speakers = 2

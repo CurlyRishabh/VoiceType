@@ -28,6 +28,8 @@ final class DictationMute {
     static let heldCall = Mutex<CallApps.App?>(nil)
     /// The mic button found last time, per app: the next dictation in the same call skips the search.
     private var known: [pid_t: AXUIElement] = [:] // callQueue only
+    /// The search for each call app's windows on other Spaces, for the current dictation (callQueue only).
+    private var elsewhere: [pid_t: CallWindows.Search] = [:]
 
     /// A one-line notice for the user (main thread): the call mic was not muted, or may still be.
     var onProblem: ((String) -> Void)?
@@ -199,6 +201,7 @@ final class DictationMute {
             return inCall.contains(call.name)
         }
         var alreadyMuted: [String] = []
+        elsewhere = [:]
         // An Electron app (Slack) builds its accessibility tree only once asked: try again briefly.
         for attempt in 0..<3 {
             guard isCurrent(gen) else { return }
@@ -237,7 +240,7 @@ final class DictationMute {
         if !alreadyMuted.isEmpty {
             Self.note("already muted in \(alreadyMuted.joined(separator: ", "))")
         } else {
-            Self.note("no single mic button in \(inCall.sorted().joined(separator: ", ")) (last read: \(Self.lastRead))")
+            Self.note("no single mic button in \(inCall.sorted().joined(separator: ", ")) (last read: \(Self.lastRead.windows) windows, \(Self.lastRead.elements) elements)")
             problem("Call mic not muted: no mute button found in \(inCall.sorted().joined(separator: ", "))")
         }
     }
@@ -304,8 +307,8 @@ final class DictationMute {
                                 kAXValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute] as CFArray
     private static let stateAttrs = [kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute,
                                      kAXValueAttribute, kAXEnabledAttribute] as CFArray
-    /// For the log when no button is found (callQueue only).
-    private static var lastRead = ""
+    /// What the last look for a button read, for the log when none is found (callQueue only).
+    private static var lastRead = (windows: 0, elements: 0)
 
     /// The mic button's state from role, labels, toggle value and enabled (in `attrs` order).
     private static func state(_ v: [AnyObject]) -> CallMicButton.State? {
@@ -327,26 +330,27 @@ final class DictationMute {
         return state(v)
     }
 
-    /// The app's own mic button: its windows on this Space first, then those on other Spaces (a call
-    /// in its own Space while you dictate in a full-screen app). `gen` nil: never cut short.
+    /// The app's own mic button: its windows on this Space and its main window first, then all others
+    /// (a call in its own window and Space while you dictate in a full-screen app). `gen` nil: never cut short.
     private func micButton(pid: pid_t, gen: Int?) -> (element: AXUIElement, state: CallMicButton.State)? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         // Left on: the meeting's speaker reading switches it on too, and switching it off makes Slack
         // drop its tree while a later dictation needs it again.
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        Self.lastRead = (0, 0)
         let here = CallWindows.listed(app)
         if let found = Self.search(here, deadline: ProcessInfo.processInfo.systemUptime + Self.budget) { return found }
         guard gen.map(isCurrent) ?? true else { return nil }
-        let elsewhere = CallWindows.otherSpaces(pid: pid).filter { w in !here.contains { CFEqual($0, w) } }
-        return Self.search(elsewhere, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
+        let others = elsewhere[pid, default: .init()].windows(pid: pid).filter { w in !here.contains { CFEqual($0, w) } }
+        return Self.search(others, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
     }
 
     /// Call-titled windows first, each read breadth-first in full (within the time): the window's
     /// one mic button. Two in one window (a video's "Mute", a participant row) and none is pressed.
     private static func search(_ windows: [AXUIElement], deadline: TimeInterval) -> (element: AXUIElement, state: CallMicButton.State)? {
         var read = 0
-        defer { lastRead = "\(windows.count) windows, \(read) elements" }
+        defer { lastRead = (lastRead.windows + windows.count, lastRead.elements + read) }
         for window in CallWindows.callFirst(windows) {
             var queue = [window], next = 0
             var found: [(element: AXUIElement, state: CallMicButton.State)] = []
