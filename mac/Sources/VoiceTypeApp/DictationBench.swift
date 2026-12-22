@@ -18,7 +18,7 @@ enum DictationBench {
         do {
             let lines = try String(contentsOf: URL(fileURLWithPath: args[0]), encoding: .utf8).split(separator: "\n").map(String.init)
             let spec = EngineSpec(kind: .hindiEnglish, language: language == "auto" ? "" : language)
-            let rec = try Recognizers.make(spec, modelsRoot: models)
+            let rec = try Recognizers.make(spec, roots: ModelRoots(user: models))
             let polisher = AppleIntelligencePolisher()
             guard polisher.isReady else { print("Apple Intelligence not ready"); exit(1) }
             polisher.warmUp()

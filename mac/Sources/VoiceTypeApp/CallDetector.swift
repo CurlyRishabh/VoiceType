@@ -57,7 +57,8 @@ final class CallDetector {
 
     static func testCall() -> [CallApps.App]? {
         guard let t = testCallSpec else { return nil }
-        let s = ProcessInfo.processInfo.systemUptime - launched
+        let start = launched // set on first use: before the time is read
+        let s = ProcessInfo.processInfo.systemUptime - start
         return s >= t.from && s < t.to ? [t.app] : []
     }
 

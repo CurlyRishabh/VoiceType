@@ -211,7 +211,7 @@ enum Inserter {
 enum Diagnostics {
     private static let queue = DispatchQueue(label: "diagnostics", qos: .utility)
     static var file: URL {
-        ModelStore.realHome.appendingPathComponent("Library/Application Support/VoiceType/diagnostics.log")
+        ModelStore.dataFolder.appendingPathComponent("diagnostics.log")
     }
 
     static func log(_ line: String) {

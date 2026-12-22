@@ -94,6 +94,11 @@ public struct UsageStats: Equatable, Sendable {
     public var wordsPerMinute: Int { speakingMinutes < 0.05 ? 0 : Int((Double(timedWords) / speakingMinutes).rounded()) }
     /// Typing the same words at 45 wpm, minus the time spent speaking.
     public var minutesSaved: Int { max(0, Int((Double(timedWords) / 45.0 - speakingMinutes).rounded())) }
+    /// "12 min", "<1 min" for a saving that rounds to nothing, "—" when no length is known.
+    public var savedText: String {
+        if timedWords == 0 { return "—" }
+        return minutesSaved == 0 && Double(timedWords) / 45.0 > speakingMinutes ? "<1 min" : "\(minutesSaved) min"
+    }
 
     public struct Entry: Sendable {
         public let date: Date
@@ -108,13 +113,22 @@ public struct UsageStats: Equatable, Sendable {
     public struct DayWords: Equatable, Sendable { public let day: Date; public let words: Int }
     public struct AppShare: Equatable, Sendable { public let app: String; public let percent: Int }
 
+    /// The start of a day before today. `startOfDay` again at the end: where the clocks change at
+    /// midnight, today starts at 1:00 and "a day earlier" would be 1:00 too.
+    static func day(_ ago: Int, before now: Date, _ calendar: Calendar) -> Date {
+        calendar.startOfDay(for: calendar.date(byAdding: .day, value: -ago, to: calendar.startOfDay(for: now))!)
+    }
+
+    /// The first moment of the 7 calendar days ending today: the totals, the chart and the top apps
+    /// count the same days, so their numbers agree.
+    static func weekStart(_ now: Date, _ calendar: Calendar) -> Date { day(6, before: now, calendar) }
+
     /// Words per calendar day for the 7 days ending today, oldest first; empty days are 0.
     public static func wordsPerDay(_ entries: [Entry], now: Date = Date(), calendar: Calendar = .current) -> [DayWords] {
-        let today = calendar.startOfDay(for: now)
         var words: [Date: Int] = [:]
         for e in entries where e.date <= now { words[calendar.startOfDay(for: e.date), default: 0] += wordCount(e.text) }
         return (0..<7).reversed().map {
-            let day = calendar.date(byAdding: .day, value: -$0, to: today)!
+            let day = day($0, before: now, calendar)
             return DayWords(day: day, words: words[day] ?? 0)
         }
     }
@@ -145,15 +159,15 @@ public struct UsageStats: Equatable, Sendable {
     public static func streak(_ entries: [Entry], now: Date = Date(), calendar: Calendar = .current) -> Int {
         let days = Set(entries.filter { $0.date <= now }.map { calendar.startOfDay(for: $0.date) })
         var day = calendar.startOfDay(for: now)
-        if !days.contains(day) { day = calendar.date(byAdding: .day, value: -1, to: day)! }
+        if !days.contains(day) { day = Self.day(1, before: day, calendar) }
         var count = 0
-        while days.contains(day) { count += 1; day = calendar.date(byAdding: .day, value: -1, to: day)! }
+        while days.contains(day) { count += 1; day = Self.day(1, before: day, calendar) }
         return count
     }
 
     /// The apps that got the most dictated words in the last 7 days, with their share of words, biggest first.
-    public static func topApps(_ entries: [Entry], now: Date = Date(), limit: Int = 3) -> [AppShare] {
-        let since = now.addingTimeInterval(-7 * 24 * 3600)
+    public static func topApps(_ entries: [Entry], now: Date = Date(), calendar: Calendar = .current, limit: Int = 3) -> [AppShare] {
+        let since = weekStart(now, calendar)
         var words: [String: Int] = [:]
         for e in entries where e.date >= since && e.date <= now {
             if let app = e.app, !app.isEmpty { words[app, default: 0] += wordCount(e.text) }
@@ -165,8 +179,8 @@ public struct UsageStats: Equatable, Sendable {
             .map { AppShare(app: $0.key, percent: Int((Double($0.value) * 100 / Double(total)).rounded())) }
     }
 
-    public static func lastSevenDays(_ entries: [Entry], now: Date = Date()) -> UsageStats {
-        let since = now.addingTimeInterval(-7 * 24 * 3600)
+    public static func lastSevenDays(_ entries: [Entry], now: Date = Date(), calendar: Calendar = .current) -> UsageStats {
+        let since = weekStart(now, calendar)
         let recent = entries.filter { $0.date >= since && $0.date <= now }
         let words = recent.reduce(0) { $0 + wordCount($1.text) }
         let timed = recent.filter { ($0.audioMillis ?? 0) > 0 }

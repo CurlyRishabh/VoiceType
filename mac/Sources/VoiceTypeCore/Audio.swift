@@ -169,9 +169,9 @@ public struct SpeechFiles: Equatable, Sendable {
 }
 
 public enum ModelLayout {
-    static func files(_ dir: URL) -> [URL] {
+    public static func files(_ dir: URL) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { !$0.hasDirectoryPath }
+            .filter { !$0.hasDirectoryPath && !$0.lastPathComponent.hasPrefix(".") }
     }
 
     static func preferInt8(_ c: [URL]) -> URL? { c.first { $0.lastPathComponent.contains("int8") } ?? c.first }
@@ -198,8 +198,13 @@ public enum ModelLayout {
 
     /// A whisper.cpp model (`ggml-*.bin`, Mac only) in the whisper folder. When present it is used
     /// instead of the sherpa-onnx Whisper files. Several: prefer a turbo model, then by name.
-    public static func whisperCpp(_ dir: URL) -> URL? {
-        let c = files(dir).filter { $0.pathExtension.lowercased() == "bin" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    public static func whisperCpp(_ dir: URL, checkSize: Bool = false) -> URL? {
+        let c = files(dir).filter { file in
+            guard accepts(.whisper, file.lastPathComponent), file.pathExtension.lowercased() == "bin" else { return false }
+            guard checkSize else { return true }
+            let bytes = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            return bytes > 0 && KnownModels.hasExpectedSize(fileName: file.lastPathComponent.lowercased(), bytes: bytes)
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         return c.first { $0.lastPathComponent.contains("turbo") } ?? c.first
     }
 
@@ -221,11 +226,12 @@ public enum ModelLayout {
     }
 
     public static func accepts(_ slot: ModelSlot, _ name: String) -> Bool {
+        guard !name.hasPrefix(".") else { return false }
         let n = name.lowercased()
         switch slot {
         case .vad: return n.hasSuffix(".onnx")
         case .moonshine: return n.hasSuffix(".onnx") || n.hasSuffix(".ort") || n == "tokens.txt"
-        case .whisper: return n.hasSuffix(".onnx") || n.hasSuffix("tokens.txt") || n.hasSuffix(".bin")
+        case .whisper: return n.hasSuffix(".onnx") || n.hasSuffix("tokens.txt") || (n.hasPrefix("ggml-") && n.hasSuffix(".bin"))
         }
     }
 }
@@ -332,10 +338,9 @@ public enum WhisperPrompt {
 /// and replacing or updating the app never touches it. (Readable through a sandbox exception for
 /// that folder only; the app still has no network access.)
 public enum SharedModels {
-    public static let relativePath = "Library/Application Support/VoiceType/Models"
-
-    public static func folder(home: URL) -> URL {
-        home.appendingPathComponent(relativePath, isDirectory: true)
+    /// `data`: `AppIdentity.dataFolder`.
+    public static func folder(in data: URL) -> URL {
+        data.appendingPathComponent("Models", isDirectory: true)
     }
 
     /// Same folder? (APFS is usually case-insensitive: ".../models" and ".../Models" are one place.)

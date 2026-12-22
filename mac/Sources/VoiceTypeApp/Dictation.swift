@@ -12,6 +12,8 @@ final class Dictation {
     enum State { case idle, listening, transcribing, polishing }
 
     struct Target {
+        /// The first-run card's box: practice, so never pasted into another app or saved to History.
+        let onCard: Bool
         let appName: String?
         let bundleID: String?
         let category: AppCategory
@@ -72,11 +74,18 @@ final class Dictation {
     }
 
     var isRecording: Bool { recorder != nil }
+    var isRecordingOnCard: Bool { isRecording && target?.onCard == true }
+    /// Recording for the card, or still turning that recording into words.
+    var isBusyOnCard: Bool { state != .idle && target?.onCard == true }
+
+    /// Silence after speech that ends a hands-free dictation on the card, so its button needs no
+    /// second click. The detector itself waits 0.5 s before it calls a pause: about 1.5 s in all.
+    static let cardPauseMillis = 1000
 
     /// Decode chunks for the current engine (the sherpa-onnx Whisper token workaround is skipped for whisper.cpp).
     private func plan(_ samples: [Float], _ segments: [Segment]?) -> [[Float]] {
         let whisper = spec.kind == .hindiEnglish
-        let cpp = Recognizers.whisperCppModel(spec, modelsRoot: models.root) != nil
+        let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
         return DecodePlan.chunks(samples: samples, segments: segments, whisper: whisper, language: spec.language, tokenBudget: !cpp)
     }
 
@@ -92,7 +101,7 @@ final class Dictation {
 
     /// Starts recording (provisionally). Returns false and reports why if it can't.
     @discardableResult
-    func begin() -> Bool {
+    func begin(onCard: Bool) -> Bool {
         guard state == .idle, recorder == nil else {
             if recorder == nil { onBusy?() }
             return false
@@ -114,7 +123,7 @@ final class Dictation {
 
         let front = NSWorkspace.shared.frontmostApplication
         let rec = Recorder(vadModel: models.vadFile)
-        rec.maxDurationMillis = Self.holdLimitMillis
+        rec.stopsAt(Self.holdLimitMillis)
         rec.onLevel = { [weak self] in self?.onLevel?($0) }
         let gen = generation + 1
         generation = gen
@@ -146,7 +155,7 @@ final class Dictation {
         // take a moment when the app in front is busy.
         let category = AppStyleMap.category(bundleID: front?.bundleIdentifier)
         let ctx = Inserter.focusedContext()
-        target = Target(appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
+        target = Target(onCard: onCard, appName: front?.localizedName, bundleID: front?.bundleIdentifier, category: category,
                         style: AppSettings.styleChoice(category),
                         startsSentence: TextJoin.startsSentence(ctx.before), endsSentence: TextJoin.endsSentence(ctx.after))
         readScreenNames(pid: front?.processIdentifier, field: ctx, gen: gen)
@@ -173,7 +182,7 @@ final class Dictation {
     func enterHandsFree() {
         guard let rec = recorder else { return }
         handsFree = true
-        rec.maxDurationMillis = Self.handsFreeLimitMillis
+        rec.stopsAt(Self.handsFreeLimitMillis, afterSilence: target?.onCard == true ? Self.cardPauseMillis : nil)
         kept()
     }
 
@@ -350,7 +359,7 @@ final class Dictation {
                 guard gen == self.generation else { return }
                 if result.text.isEmpty { self.done(gen) { self.onMessage?("Didn't catch that") }; return }
                 PerfLog.shared.annotateLatest(polishMillis: polishOn ? result.polishMillis : -1, note: result.fallbackReason)
-                if UserDefaults.standard.bool(forKey: Key.history) {
+                if UserDefaults.standard.bool(forKey: Key.history), !target.onCard {
                     self.history.add(.init(date: Date(), text: result.text, raw: raw, engine: spec.kind.rawValue, polished: result.polished,
                                            app: target.appName, style: result.polished ? target.style.title : nil,
                                            audioMillis: audioMillis, handsFree: handsFree))

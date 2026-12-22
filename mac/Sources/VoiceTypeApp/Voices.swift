@@ -15,7 +15,7 @@ final class VoiceStore: ObservableObject {
 
     /// VOICETYPE_VOICES: another file (headless tests).
     init(file: URL = ProcessInfo.processInfo.environment["VOICETYPE_VOICES"].map { URL(fileURLWithPath: $0) }
-            ?? ModelStore.realHome.appendingPathComponent("Library/Application Support/VoiceType/voices.json")) {
+            ?? ModelStore.dataFolder.appendingPathComponent("voices.json")) {
         self.file = file
         lib = Self.load(file)
         voices = lib.voices

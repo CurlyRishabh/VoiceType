@@ -21,24 +21,64 @@ enum Permissions {
         }
 
         fileprivate var askedKey: String { "asked_\(rawValue)" }
+        fileprivate var hadKey: String { "had_\(rawValue)" }
+    }
+
+    static var microphone: FirstRun.Microphone {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .allowed
+        case .notDetermined: return .notAsked
+        case .restricted: return .restricted
+        default: return .denied
+        }
     }
 
     static func isGranted(_ kind: Kind) -> Bool {
         switch kind {
-        case .microphone: return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        case .microphone: return microphone == .allowed
         case .accessibility: return Inserter.isTrusted
         case .inputMonitoring: return KeyMonitor.hasInputMonitoring
         }
     }
 
+    /// Notes which optional permissions are on, so that a later build knows when macOS forgot one.
+    /// Version 1.5 kept no such note: there, a finished setup that had asked stands for it.
+    static func remember(finishedSetup: Bool) {
+        let d = UserDefaults.standard
+        for kind in [Kind.accessibility, .inputMonitoring] {
+            if isGranted(kind) { d.set(true, forKey: kind.hadKey) }
+            else if d.object(forKey: kind.hadKey) == nil { d.set(finishedSetup && hasAsked(kind), forKey: kind.hadKey) }
+        }
+    }
+
+    /// On before, off now.
+    static func isLost(_ kind: Kind) -> Bool { !isGranted(kind) && UserDefaults.standard.bool(forKey: kind.hadKey) }
+
     /// True once VoiceType has asked, so it is already in the list in System Settings.
     static func hasAsked(_ kind: Kind) -> Bool {
-        if kind == .microphone { return AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined }
+        if kind == .microphone { return microphone != .notAsked }
         return UserDefaults.standard.bool(forKey: kind.askedKey)
     }
 
     static func buttonTitle(_ kind: Kind) -> String {
-        hasAsked(kind) ? "Open System Settings" : "Allow…"
+        if hasAsked(kind) { return "Open System Settings" }
+        return kind == .microphone ? "Allow microphone" : "Allow…"
+    }
+
+    /// From macOS 27.3 an ordinary app that controls other apps is switched on under Privacy &
+    /// Security › System & App Protection Override; the Accessibility list is for assistive apps.
+    /// Grants from before stay.
+    static var usesProtectionOverride: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    }
+
+    /// NEEDS A LIVE CHECK on macOS 27.3: the System Settings link for that list. The settings
+    /// extension has two candidate anchors, `Privacy_AccessibilityApps` (used here) and
+    /// `Privacy_Accessibility` (the old list). An anchor it does not know opens Privacy & Security.
+    static let protectionOverrideLink = "x-apple.systempreferences:com.apple.preference.security?Privacy_AccessibilityApps"
+
+    static func openProtectionOverride() {
+        if let u = URL(string: protectionOverrideLink) { NSWorkspace.shared.open(u) }
     }
 
     /// Asks macOS for the permission; `done` runs on the main thread once there is something new to show.

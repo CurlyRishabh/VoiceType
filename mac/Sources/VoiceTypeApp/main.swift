@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import VoiceTypeCore
 
 // Headless modes of the dev binary, for testing the speech stack on real audio:
 //   VoiceType --selftest <modelsDir> <audio> [en|hi|auto] [whisper|moonshine] [--translate] [--devanagari]
@@ -27,6 +28,15 @@ if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--mute-call" {
 }
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--selftest" {
     Headless.selftest(CommandLine.arguments)
+}
+
+// First Run test build only (`AppIdentity.resetFolders` is empty for every other build): start from
+// nothing, because a shell cannot delete another app's sandbox container. Before any store loads.
+if ProcessInfo.processInfo.environment["VOICETYPE_FIRSTRUN_RESET"] == "1" {
+    let folders = AppIdentity.resetFolders(bundleID: Bundle.main.bundleIdentifier, home: ModelStore.realHome,
+                                           sandboxHome: FileManager.default.homeDirectoryForCurrentUser)
+    if !folders.isEmpty { UserDefaults.standard.removePersistentDomain(forName: AppIdentity.testBundleID) }
+    for folder in folders { try? FileManager.default.removeItem(at: folder) }
 }
 
 let app = NSApplication.shared

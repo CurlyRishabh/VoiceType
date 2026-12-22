@@ -18,7 +18,8 @@ final class Recorder {
     /// A finished VAD speech segment (main thread). Used to transcribe long dictations while they happen.
     var onSegment: ((Segment) -> Void)?
 
-    var maxDurationMillis = 5 * 60_000
+    private var maxDurationMillis = 5 * 60_000
+    private var stopAfterSilenceMillis: Int?
 
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "recorder", qos: .userInteractive)
@@ -28,8 +29,18 @@ final class Recorder {
     private var samples: [Float] = []
     private var segments: [Segment] = []
     private var speechSeen = false
+    private var quietSamples = 0
     private var stopped = false
     private var frames = 0
+
+    /// When to stop by itself. `afterSilence`: also once speech is followed by this much silence.
+    /// On the audio queue, which reads both while recording.
+    func stopsAt(_ maxMillis: Int, afterSilence silenceMillis: Int? = nil) {
+        queue.async {
+            self.maxDurationMillis = maxMillis
+            self.stopAfterSilenceMillis = silenceMillis
+        }
+    }
 
     init(vadModel: URL?) {
         vad = vadModel.flatMap(SherpaVAD.init(model:))
@@ -111,14 +122,15 @@ final class Recorder {
 
         if let vad {
             vad.accept(chunk)
-            if vad.isSpeech { speechSeen = true }
+            if vad.isSpeech { speechSeen = true; quietSamples = 0 } else if speechSeen { quietSamples += chunk.count }
             let finished = vad.drain()
             segments += finished
             if !finished.isEmpty, let cb = onSegment {
                 DispatchQueue.main.async { finished.forEach(cb) }
             }
         }
-        if samples.count * 1000 / sampleRate >= maxDurationMillis {
+        let paused = stopAfterSilenceMillis.map { quietSamples * 1000 / sampleRate >= $0 } ?? false
+        if paused || samples.count * 1000 / sampleRate >= maxDurationMillis {
             stopped = true
             let cb = onAutoStop
             DispatchQueue.main.async { cb?() }

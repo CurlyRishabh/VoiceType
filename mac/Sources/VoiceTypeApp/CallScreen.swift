@@ -32,8 +32,8 @@ final class CallScreenWatcher {
     /// Windows where speaking labels were found: read first next time.
     private var hotWindows: [pid_t: String] = [:]
     /// The app's windows on other Spaces (the call in its own Space while you work full screen),
-    /// looked up again every `offSpaceEvery` seconds.
-    private var offSpace: [pid_t: (at: TimeInterval, windows: [AXUIElement])] = [:]
+    /// looked for again every `offSpaceEvery` seconds.
+    private var offSpace: [pid_t: (at: TimeInterval, search: CallWindows.Search, windows: [AXUIElement])] = [:]
     static let offSpaceEvery: TimeInterval = 10
     /// The call apps (CallApps names) seen using the mic since the meeting started: only these are read.
     private var inCall = Set<String>()
@@ -107,14 +107,16 @@ final class CallScreenWatcher {
             if was != true { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
             enabled[pid] = was == false
         }
-        // This Space's windows first; windows on other Spaces (looked up again every `offSpaceEvery`
+        // This Space's windows first; windows on other Spaces (looked for again every `offSpaceEvery`
         // seconds) only when nobody was found here: the call in its own Space while you work full screen.
         let here = CallWindows.listed(app)
         var found = scanRanked(here, pid: pid, deadline: deadline, titledOnly: titledOnly)
         if found.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {
             let now = ProcessInfo.processInfo.systemUptime
             if let cached = offSpace[pid], now - cached.at < Self.offSpaceEvery {} else {
-                offSpace[pid] = (now, CallWindows.otherSpaces(pid: pid, budget: min(0.1, deadline - now)))
+                var search = offSpace[pid]?.search ?? .init()
+                let windows = search.windows(pid: pid, budget: min(0.1, deadline - now))
+                offSpace[pid] = (now, search, windows)
             }
             let elsewhere = (offSpace[pid]?.windows ?? []).filter { w in !here.contains { CFEqual($0, w) } }
             found = scanRanked(elsewhere, pid: pid, deadline: deadline, titledOnly: titledOnly)

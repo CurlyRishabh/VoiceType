@@ -6,10 +6,11 @@ import VoiceTypeCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let models = ModelStore()
+    private let modelChanges = DispatchQueue(label: "VoiceType.modelChanges", qos: .userInitiated)
     let history = HistoryStore()
     let scratchpad = ScratchpadStore()
     let polisher = AppleIntelligencePolisher()
-    lazy var speech = SpeechHost(modelsRoot: models.root)
+    lazy var speech = SpeechHost(roots: models.roots)
     lazy var dictation = Dictation(models: models, speech: speech, polisher: polisher, history: history)
     let meetingStore = MeetingStore()
     lazy var meetings = MeetingController(models: models, speech: speech, store: meetingStore)
@@ -32,11 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var elapsedTimer: Timer?
     private var statusItem: NSStatusItem!
     private let mainModel = MainModel()
-    private let onboardingModel = OnboardingModel()
-    private lazy var mainToolbar = MainToolbar(model: mainModel) { [weak self] in self?.showSettings() }
+    private let cardModel = CardModel()
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
-    private var onboardingWindow: NSWindow?
+    private var cardWindow: NSWindow?
     private var licensesWindow: NSWindow?
     private var lastText: String?
     private var lastApp: String?
@@ -56,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One VoiceType at a time: two copies (an installed one and a fresh build, say) would both
         // hear the key and paste every dictation twice. The one already running wins.
-        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        if let other = AppIdentity.conflicts(Bundle.main.bundleIdentifier).flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:))
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
             Diagnostics.log("second copy started; already running: \(other.bundleURL?.path ?? "?"); quitting")
             NSApp.activate(ignoringOtherApps: true)
@@ -92,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         dictation.onState = { [weak self] s in self?.dictationState(s) }
         dictation.onLevel = { [weak self] in self?.flowBar.model.push($0) }
-        dictation.onMessage = { [weak self] m in self?.directNotice(m, action: "Fix", onAction: { self?.showOnboarding() }) }
+        dictation.onMessage = { [weak self] m in self?.directNotice(m, action: "Fix", onAction: { self?.showCard() }) }
         dictation.onEndedByItself = { [weak self] in self?.gesture.reset(); self?.stopTimers() }
         dictation.onBusy = { [weak self] in
             // Taps while the last dictation is still being typed used to vanish silently.
@@ -107,7 +107,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 return d.state == .idle ? .idle : .typing
             }
         }
-        dictation.onResult = { [weak self] r, target in self?.deliver(r.text, appName: target.appName) }
+        dictation.onResult = { [weak self] r, target in
+            guard let self else { return }
+            // Words came out, on the card or in another app: nothing is left to set up.
+            if FirstRun.completes(r.text) { self.completeFirstRun() }
+            // Pin the destination at key-down. Never paste card practice into another app after a focus change.
+            if target.onCard {
+                if !self.cardModel.text.isEmpty { self.cardModel.text += " " }
+                self.cardModel.text += r.text
+            } else {
+                self.deliver(r.text, appName: target.appName)
+            }
+        }
         history.onSaveFailed = { [weak self] _ in
             self?.meetingNotice(.init(text: "Couldn’t save History. Is the disk full?", seconds: 8))
         }
@@ -149,12 +160,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         applyTrigger()
         dictation.warmUp()
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.keys.tapRunning else { return }
-            self.applyTrigger() // Input Monitoring may have just been granted
+            Permissions.remember(finishedSetup: false) // allowed in System Settings a moment ago
+            self?.refreshTrigger()
+        }
+
+        // The card hears the saved key in its own window's events, which needs no Input Monitoring.
+        NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
+            guard let self, self.cardWindow?.isKeyWindow == true,
+                  // A press the card took keeps its release, whatever the card shows by then.
+                  self.keys.cardHoldsPress || self.dictation.isRecordingOnCard || (!self.cardModel.pasteSteps && self.firstRun.card == .dictate) else { return event }
+            return self.keys.cardEvent(event)
         }
 
         installMainMenu()
-        if !UserDefaults.standard.bool(forKey: Key.onboardingDone) || setupProblem != nil { showOnboarding() }
+        modelChanges.async { [models] in models.shareBundledModel() }
+        let complete = firstRun.complete
+        Permissions.remember(finishedSetup: complete)
+        let lost = Permissions.isLost(.accessibility) || Permissions.isLost(.inputMonitoring)
+        let lastBuild = UserDefaults.standard.string(forKey: Key.lastBuild)
+        UserDefaults.standard.set(ModelStore.buildStamp, forKey: Key.lastBuild)
+        if firstRun.opensAtLaunch {
+            showCard()
+        } else if FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: ModelStore.buildStamp, lastBuild: lastBuild) {
+            Diagnostics.log("a permission from before this build is off: showing the card")
+            showCard()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -162,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Opening VoiceType again while it runs (Finder, Spotlight, Launchpad) shows its window, as other
     /// apps do. Without this a menu-bar app does nothing visible.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !UserDefaults.standard.bool(forKey: Key.onboardingDone) { showOnboarding() } else { showMainWindow() }
+        if firstRun.opensAtLaunch { showCard() } else { showMainWindow() }
         return false
     }
 
@@ -208,6 +238,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
+        submenu("View", MainModel.Section.allCases.map {
+            let page = item($0.title, #selector(openPage), "\($0.number)")
+            page.target = self
+            page.representedObject = $0
+            return page
+        } + [.separator(), item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])])
         let window = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
@@ -227,9 +263,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: trigger key -> gesture -> dictation
 
+    var activeKey: TriggerKey? { keys.activeKey }
+    /// Why other apps don't hear the saved key. The card still does, and so does "Start hands-free".
+    var keyProblem: String? {
+        TriggerKey.current.problem(active: activeKey != nil, inputMonitoring: KeyMonitor.hasInputMonitoring)
+    }
+
     func applyTrigger() {
-        let ok = keys.start(TriggerKey.current)
-        if !ok { NSLog("VoiceType: key listener not running yet (Input Monitoring)") }
+        keys.start(TriggerKey.current)
+        mainModel.refresh += 1
+    }
+
+    func refreshTrigger() {
+        // Not during a press: its release must arrive the way the press did.
+        guard !dictation.isRecording else { return }
+        let running = keys.tapRunning
+        guard running != KeyMonitor.hasInputMonitoring || activeKey == nil else { return }
+        let before = (activeKey, running)
+        keys.start(TriggerKey.current)
+        if (activeKey, keys.tapRunning) != before { mainModel.refresh += 1 }
     }
 
     private func send(_ event: TriggerGesture.Event) {
@@ -243,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func apply(_ effect: TriggerGesture.Effect) {
         switch effect {
         case .begin:
-            if !dictation.begin() { gesture.reset() }
+            if !dictation.begin(onCard: NSApp.isActive && cardWindow?.isKeyWindow == true) { gesture.reset() }
         case .becameHold:
             dictation.kept()
         case .becameHandsFree:
@@ -286,6 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func dictationState(_ s: Dictation.State) {
         refreshIcon()
+        if cardWindow?.isVisible == true { cardModel.refresh += 1 }
         switch s {
         case .listening:
             yieldShownNotice(onlyDismissible: false)
@@ -698,8 +751,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 corrections.watch(field, typed: text) { [weak self] learned in self?.learned(learned) }
             }
         case .copiedOnly:
-            // No Accessibility (a fresh or re-signed build loses it): say why it didn't paste.
-            directNotice("Copied, not pasted: allow Accessibility", action: "Fix", onAction: { [weak self] in self?.showOnboarding(at: .typing) })
+            // Copy and ⌘V is a complete way to work. The card offers "Paste automatically".
+            directNotice("Copied. Press ⌘V to paste", action: "Auto-paste…", onAction: { [weak self] in self?.showCard() })
         }
     }
 
@@ -707,9 +760,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        // Nothing to say when all is well; only the one thing that needs fixing.
+        // Nothing to say when all is well; only the one thing that needs fixing, and where.
         if let problem = setupProblem {
-            menu.addItem(item("\(problem). Fix…", #selector(openSetup)))
+            menu.addItem(item("\(problem). Try dictation…", #selector(openCard)))
             menu.addItem(.separator())
         }
 
@@ -751,11 +804,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let sounds = item("Play start/stop sounds", #selector(toggleSounds))
         sounds.state = UserDefaults.standard.bool(forKey: Key.sounds) ? .on : .off
         menu.addItem(sounds)
-        menu.addItem(item(keys.isPaused ? "Resume \(TriggerKey.current.title)" : "Pause \(TriggerKey.current.title) for 1 hour", #selector(togglePause)))
+        let key = activeKey?.short ?? "dictation key"
+        menu.addItem(item(keys.isPaused ? "Resume \(key)" : "Pause \(key) for 1 hour", #selector(togglePause)))
         menu.addItem(.separator())
         menu.addItem(item("New Scratchpad note", #selector(newScratchpadNote)))
         menu.addItem(item("Meetings…", #selector(openMeetings)))
-        menu.addItem(item("Open VoiceType…", #selector(openMain), key: ","))
+        menu.addItem(item("Try dictation…", #selector(openCard)))
+        menu.addItem(item("Open VoiceType…", #selector(openMain)))
+        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
@@ -858,9 +914,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         dictation.warmUp()
     }
 
-    @objc private func openSetup() { showOnboarding() }
+    @objc private func openCard() { showCard() }
 
-    @objc private func menuDictation() {
+    @objc func menuDictation() {
         if dictation.isRecording { send(.stopButton) } else { gesture.startHandsFree().forEach(apply) }
     }
 
@@ -869,6 +925,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func openSettings() { showSettings() }
 
     @objc private func openMeetings() { showMainWindow(.meetings) }
+
+    @objc private func openPage(_ item: NSMenuItem) { showMainWindow(item.representedObject as? MainModel.Section) }
 
     @objc private func newScratchpadNote() {
         showMainWindow(.scratchpad)
@@ -895,14 +953,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: windows
 
-    /// The most important thing still missing, if any.
-    var setupProblem: String? {
-        if !(models.isReady(.vad) && (models.isReady(.moonshine) || models.isReady(.whisper))) { return "Speech models aren’t imported yet" }
-        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { return "Microphone access is needed" }
-        if TriggerKey.current != .optionSpace && !KeyMonitor.hasInputMonitoring { return "Input Monitoring is needed for the \(TriggerKey.current.title) key" }
-        if !Inserter.isTrusted { return "Allow Accessibility so VoiceType can paste for you" }
-        return nil
+    /// The bundle does not move while the app runs.
+    private static let temporaryLocation = ModelRoots.temporaryLocation(Bundle.main.bundlePath)
+
+    var firstRun: FirstRun {
+        FirstRun(temporaryLocation: Self.temporaryLocation,
+                 modelReady: models.isReady(.vad) && models.isReady(SpeechModelInfo.slot(self)),
+                 microphone: Permissions.microphone, complete: UserDefaults.standard.bool(forKey: Key.firstRunDone))
     }
+
+    /// The one line for the menu bar and the main window. Copy and ⌘V is a way to work, not a problem.
+    var setupProblem: String? { firstRun.blocker ?? keyProblem }
 
     var isPaused: Bool { keys.isPaused }
 
@@ -917,19 +978,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         w.makeKeyAndOrderFront(nil)
     }
 
-    /// Home, History, Dictionary and Styles, with the tabs in the toolbar.
+    /// The window with the sidebar, on the page it was left on or on `section`.
     func showMainWindow(_ section: MainModel.Section? = nil) {
         if let section { mainModel.section = section }
         if mainWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            w.title = "VoiceType"
-            w.contentViewController = NSHostingController(rootView: MainView(app: self, model: mainModel))
-            w.setContentSize(NSSize(width: 760, height: 620))
-            mainToolbar.attach(to: w)
+            let size = NSSize(width: 940, height: 640)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let split = MainSplitController(app: self, model: mainModel) { [weak self] in self?.showSettings() }
+            w.contentViewController = split
+            split.attachToolbar(to: w)
+            w.setContentSize(size)
             w.isReleasedWhenClosed = false
             w.center()
-            w.setFrameAutosaveName("VoiceTypeMainV2") // V2: the redesigned, smaller window
+            w.setFrameAutosaveName("VoiceTypeMainV3") // V3: wider, with the sidebar
             mainWindow = w
             // Live drafts only while the window can be seen (closed, minimised or covered: none).
             NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self, weak w] _ in
@@ -939,7 +1001,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self?.meetings.mainWindowVisible(false)
             }
         }
-        mainToolbar.sync()
         mainModel.refresh += 1
         mainWindow.map(showOnCurrentSpace)
         // Shown now, unless it opens fully covered: the occlusion state settles on the next turn.
@@ -966,27 +1027,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         settingsWindow.map(showOnCurrentSpace)
     }
 
-    /// Opens setup at `step`; without one, after setup was finished, at the first thing still missing
-    /// ("Fix" and "Run setup again" land where they're needed).
-    func showOnboarding(at step: OnboardingModel.Step? = nil) {
-        if let step {
-            onboardingModel.step = step
-        } else if UserDefaults.standard.bool(forKey: Key.onboardingDone) {
-            let needed: [OnboardingModel.Step] = [.microphone, .typing, .key, .models]
-            onboardingModel.step = needed.first { !$0.isDone(self) } ?? .languages
-        }
-        if onboardingWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
-                             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.title = "Set up VoiceType"
-            w.titlebarAppearsTransparent = true
-            w.contentViewController = NSHostingController(rootView: OnboardingView(app: self, model: onboardingModel))
+    /// The first-run card. Also "Try dictation…" in the menu, and where every setup notice leads.
+    func showCard() {
+        if cardWindow == nil {
+            let host = NSHostingController(rootView: CardView(app: self, model: cardModel))
+            let w = NSWindow(contentViewController: host)
+            w.styleMask = [.titled, .closable]
+            w.title = "VoiceType"
             w.isReleasedWhenClosed = false
+            w.setContentSize(host.view.fittingSize) // before center(): a window not yet laid out centres as if it were empty
             w.center()
-            onboardingWindow = w
+            cardWindow = w
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.cardClosed()
+            }
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: w, queue: .main) { [weak self] _ in
+                self?.keys.cardResignedKey()
+            }
         }
-        onboardingModel.refresh += 1
-        onboardingWindow.map(showOnCurrentSpace)
+        if cardWindow?.isVisible != true {
+            cardModel.text = ""
+            cardModel.pasteSteps = false
+        }
+        keys.pausedUntil = nil // the card says "hold the key and speak": a paused key would make that untrue
+        cardModel.refresh += 1
+        cardWindow.map(showOnCurrentSpace)
+        cardModel.start(self)
+    }
+
+    func closeCard() { cardWindow?.close() }
+
+    /// A system dialog (the microphone question) gives the keyboard back to the app that was in
+    /// front before it. For a menu-bar app that is never VoiceType, and the card would not hear the key.
+    func focusCard() {
+        if cardWindow?.isVisible == true { cardWindow.map(showOnCurrentSpace) }
+    }
+
+    private func cardClosed() {
+        cardModel.stop()
+        // Its words would have nowhere to go, or would show up on the card when it opens again.
+        if dictation.isRecordingOnCard { send(.cancelButton) } else if dictation.isBusyOnCard { dictation.cancel() }
+        if firstRun.completesOnClose { completeFirstRun() }
+    }
+
+    private func completeFirstRun() {
+        guard !UserDefaults.standard.bool(forKey: Key.firstRunDone) else { return }
+        UserDefaults.standard.set(true, forKey: Key.firstRunDone)
+        cardModel.refresh += 1
+    }
+
+    /// Auto-paste is optional. From macOS 27.3 its switch is several steps deep, so the card lists
+    /// them; the trust request comes first so that VoiceType is in the list the steps lead to.
+    func askAutoPaste() {
+        guard Permissions.usesProtectionOverride else {
+            Permissions.request(.accessibility) { [weak self] in self?.cardModel.refresh += 1; self?.mainModel.refresh += 1 }
+            return
+        }
+        Inserter.requestTrust()
+        showCard()
+        cardModel.pasteSteps = true
+    }
+
+    func applicationDidHide(_ notification: Notification) { cardModel.stop() }
+    func applicationDidUnhide(_ notification: Notification) {
+        if cardWindow?.isVisible == true { cardModel.start(self) }
     }
 
     /// Third-party notices shipped in the app bundle (Contents/Resources/THIRD_PARTY_NOTICES.txt).
@@ -1012,13 +1116,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         licensesWindow.map(showOnCurrentSpace)
     }
 
-    func finishOnboarding() {
-        UserDefaults.standard.set(true, forKey: Key.onboardingDone)
-        onboardingModel.step = .languages
-        onboardingWindow?.close()
-        showMainWindow(.history)
-    }
-
     /// Opens the speech model's download in the user's browser. VoiceType itself has no network
     /// access (App Sandbox, no network entitlement); the browser does the download.
     func downloadModel() {
@@ -1034,11 +1131,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         panel.message = "Choose \(KnownModels.recommended.fileName) (in Downloads), or a models folder"
         panel.directoryURL = ModelStore.realHome.appendingPathComponent("Downloads", isDirectory: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importModel(url, completion)
+    }
+
+    /// Checks and installs a model file or folder: chosen in the Open panel, or dropped on the card.
+    func importModel(_ url: URL, _ completion: @escaping (String) -> Void) {
         completion("Checking and copying the model…")
-        speech.release()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let report = self.models.importItem(url)
+        changeModel({
+            // A dropped file may need its sandbox access opened; for one from the Open panel this does nothing.
+            let opened = url.startAccessingSecurityScopedResource()
+            defer { if opened { url.stopAccessingSecurityScopedResource() } }
+            return self.models.importItem(url)
+        }, completion: completion)
+    }
+
+    func changeModel(_ change: @escaping () throws -> String, completion: @escaping (String) -> Void) {
+        modelChanges.async {
+            let report: String
+            do { report = try change() } catch { report = error.localizedDescription }
             DispatchQueue.main.async {
+                self.speech.release()
                 completion(report)
                 self.dictation.warmUp()
             }

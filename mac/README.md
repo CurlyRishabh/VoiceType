@@ -10,34 +10,45 @@ the Android app), and optional AI polish with Apple's **on-device** model. The a
 
 Needs an Apple-silicon Mac (M1 or newer) on macOS 15+.
 
-1. **Install:** `brew install --cask curlyrishabh/tap/voicetype` (installs the speech model as well),
-   or open `VoiceType.dmg` and drag **VoiceType** into **Applications**.
-2. **Open it** from Applications. It lives in the menu bar (🎙 icon), with no Dock icon.
-   This is an ad-hoc-signed build: the first time, macOS says it can't verify the developer. Go to
-   **System Settings → Privacy & Security → Open Anyway**.
-3. **The Setup window** walks you through the rest:
-   * **Languages**: tick the ones you dictate in: English, हिंदी (Hindi), or both for Hinglish.
-     With Hindi you also pick Latin ("kal meeting hai") or Devanagari ("कल मीटिंग है") output, or
-     turn on **Translate to English** (Settings, or the menu bar) to have Hindi and Hinglish typed
-     as English ("there is a meeting tomorrow"). English is always typed as English.
-   * **Microphone**: click *Allow microphone* and choose **Allow** in the macOS dialog.
-   * **Accessibility (auto-paste)** and **Input Monitoring** (for the fn key): click *Allow*. macOS
-     adds VoiceType to the list in Privacy & Security and offers to open it; just **switch VoiceType
-     on**, there's no need to add it with +. Also set "Press 🌐 key to" to **Do Nothing** (or pick
-     ⌥ Space, which needs no Input Monitoring). If macOS asks to *Quit & Reopen* VoiceType, do;
-     setup carries on where it was.
-   * **Speech model**: already done if you installed with Homebrew. Otherwise click **Download**
-     (your browser downloads one 548 MB file), then **Import…** and choose
-     `ggml-large-v3-turbo-q5_0.bin` in Downloads. VoiceType checks its size and SHA-256, copies it
-     into its models folder, and you can delete the download.
+| Download | Size | Speech model |
+|---|---|---|
+| [VoiceType.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (default) | ~561 MB | Full offline app with Whisper built in. |
+| [VoiceType-lite.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) | ~22 MB | App only. Reuse an installed model or import one. |
+| `brew install --cask curlyrishabh/tap/voicetype` | Lite + 574 MB once | Homebrew installs Whisper separately. |
 
-That's the only download: the voice-activity model ships inside the app, and Whisper is the default
-engine for English and Hindi. The model lives in **`~/Library/Application Support/VoiceType/Models`**,
-the same folder whether Homebrew or Import put it there, so updating VoiceType never downloads or
-imports it again. (Models imported by version 1.0 are moved there on first launch.)
+1. Open the disk image and drag VoiceType to **Applications**.
+   No admin rights on this Mac? Drag it to `~/Applications`, the Applications folder in your home folder (make it if it is not there).
+2. Open the installed copy, not the disk image. macOS cannot verify the developer, which is expected: click **Done**,
+   open **System Settings → Privacy & Security**, click **Open Anyway** in the Security section, and confirm with your
+   password or Touch ID. macOS asks this once.
+3. A small card opens and macOS asks for the microphone. Click **Allow**.
+4. **Hold fn and speak.** Release, and your words appear on the card. Or click **Start dictation**; it stops when you pause.
 
-> Rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps. If dictation
-> stops pasting after an update, remove VoiceType from Privacy & Security → Accessibility and add it again.
+That is the whole setup. The same steps are in the disk image, in *Open VoiceType the first time.txt*.
+Menu bar → **Try dictation…** opens the card again at any time.
+
+The card has two small menus: the language (English, हिंदी, English + Hindi; for Hindi, Latin or Devanagari) and
+the dictation key (fn, Right ⌥, ⌥ Space). After your first words it offers two optional upgrades:
+
+* **Use fn in every app.** Outside VoiceType, macOS lets an app see fn and Right ⌥ only with Input Monitoring, and
+  asks you to quit and reopen VoiceType once. Until then, use menu bar → **Start hands-free**, or pick **⌥ Space**,
+  which needs no permission. VoiceType registers ⌥ Space only when you pick it.
+* **Paste automatically.** Without it VoiceType copies the text and you press **⌘V**, which is a complete way to
+  work. From macOS 27.3 the switch is under Privacy & Security → System & App Protection Override; the card lists
+  the steps before it sends you there.
+
+Lite image with no model installed: the card shows **Download · 574 MB** (your browser downloads it, because
+VoiceType has no network access). Drop the downloaded `ggml-large-v3-turbo-q5_0.bin` on the card, or choose it.
+
+The installed full app seeds `~/Library/Application Support/VoiceType/Models` on first launch when the Whisper folder has no model.
+On the same APFS volume, the copy can share disk blocks. Later Lite updates reuse it.
+To switch to Homebrew, move the full app out of Applications first. Run
+`brew install --cask --adopt curlyrishabh/tap/voicetype` to adopt an identical model. Back up custom models before switching.
+In Settings → Speech model, use **Change…** to import a different model or **Use built-in model** to remove the override.
+
+> Updated or rebuilt the app? macOS ties permissions to the exact build for ad-hoc-signed apps, and may
+> forget them. The card then opens once and says which one. Remove VoiceType from Privacy & Security → Accessibility (from macOS 27.3:
+> System & App Protection Override) and add it again. Until then the text is copied and you press ⌘V.
 
 ## Use
 
@@ -45,7 +56,7 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
 |---|---|
 | **Hold fn** and talk | Records while you hold, through pauses. Release and the text is typed. |
 | **Double-tap fn** | Hands-free: keeps listening until you **tap fn** again (or click ■ on the flow bar). A double-tap can be as slow as your double-click speed (System Settings → Mouse/Trackpad). |
-| **⇧⌥ Space** | Also hands-free: press once to start, again to finish. Needs no permission. Pressed while holding fn, it keeps the recording going after you let go. Turn it off in Settings → Dictation. |
+| **⇧⌥ Space** | Also hands-free: press once to start, again to finish. Needs no permission. Pressed while holding fn, it keeps the recording going after you let go. Off by default. Enable it in Settings → Dictation. |
 | **esc** (or ✕) | Cancels; nothing is typed. |
 | **fn + another key** | Works as normal (fn+arrows, F-keys); dictation ignores it. |
 | **⌃⌥R** | Starts or stops a [meeting recording](#meeting-transcription). Off by default (other apps use ⌃⌥R, e.g. Run… in JetBrains IDEs): turn it on in Settings → Meetings. |
@@ -53,10 +64,12 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
 * The **flow bar** at the bottom of the screen appears only while you dictate: level bars while you
   talk, a timer with ✕ and ■ in hands-free mode, "Typing…", or a one-line notice with a **Fix**
   button. (Want a small sliver there when idle too? Settings → Advanced → *Show the flow bar when idle*.)
-* The **VoiceType window** (menu bar → *Open VoiceType…*) has tabs for **History** (search and
-  re-copy what you said), **Scratchpad** (quick notes you can dictate into; menu bar → *New
-  Scratchpad note*), **Meetings** (see [Meeting transcription](#meeting-transcription)),
-  **Dictionary**, **Snippets** and **Styles**. The gear button opens **Settings**.
+* The **VoiceType window** (menu bar → *Open VoiceType…*) has a sidebar: **Home** (status and your
+  week), **Meetings** (see [Meeting transcription](#meeting-transcription)), **Dictionary**,
+  **Scratchpad** (quick notes you can dictate into; menu bar → *New Scratchpad note*), **History**
+  (search and re-copy what you said), and under *Writing*, **Snippets** and **Styles**. **⌘1** to
+  **⌘7** open them too. The **☰** button or **⌃⌘S** hides the sidebar, and VoiceType remembers that.
+  The gear, or **⌘,**, opens **Settings**.
 * **Snippets**: say a short cue ("my calendar link") and the saved text is typed instead, exactly
   as saved. `{date}`, `{time}` and `{day}` are filled in; "insert date" and "insert time" come ready.
 * Long hands-free dictations are transcribed sentence by sentence while you talk, so the text is
@@ -72,7 +85,8 @@ imports it again. (Models imported by version 1.0 are moved there on first launc
   * *Mute my mic in calls while dictating*: in a Teams, Slack, Zoom or FaceTime call, VoiceType
     presses the app's own mute button (through Accessibility) and presses it again when you stop,
     so the call doesn't hear what you dictate. Already muted, or unmuted yourself meanwhile: left
-    as it is. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
+    as it is. When it can't tell the call's button from a video's *Mute*, it says so and asks you
+    to check. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
     once the recording is kept (a hold or hands-free).
 * No fn key (most external keyboards)? Settings → Dictation key → **Right ⌥**, or **⌥ Space**
   (⌥ Space needs no Input Monitoring permission).
@@ -92,7 +106,7 @@ VoiceType can also record a meeting (Zoom, Meet, Teams, Slack huddles: any app) 
 on the Mac, with no bot joining the call and nothing uploaded. It is a transcript only: paste it
 into Claude or Codex for a summary (**Copy for AI** adds the instructions).
 
-**Start / stop:** the menu bar (*Start meeting recording*), the **Meetings** tab's *Start
+**Start / stop:** the menu bar (*Start meeting recording*), the **Meetings** page's *Start
 recording*, the call card, or **⌃⌥R** from any app once it is on in Settings → Meetings. While it records, the flow bar shows a pulsing red dot, the
 time, a two-tone level meter (white = you, teal = the others) and a ■ button; hover it for the
 title and word count. Dictation keeps working during a meeting; the bar returns to the meeting
@@ -100,9 +114,14 @@ afterwards.
 
 **How it works**
 
-* **Two channels, two speakers.** Your microphone is **Me**; the sound of every other app (a Core
-  Audio process tap on all output except VoiceType's own) is **Others**. No speaker recognition
-  beyond that.
+* **Two channels.** Your microphone is **Me**; the sound of every other app (a Core
+  Audio process tap on all output except VoiceType's own) is **Others**.
+* **The others told apart.** After *Stop*, two small bundled models tell the voices in the Others
+  channel apart (Speaker 1, Speaker 2…; rename one and, with *Remember voices* on, its voice is known in the next meeting). Those models split
+  a person into many on a real call, so voices whose prints are alike are joined: six recorded
+  4-person meetings (AMI corpus, 14 to 25 minutes) went from 28–70 voices to 3–5, and the speech
+  under the right voice from 34–65 % to 82–98 %. In Teams and Slack the names on the call window
+  are used too, also when the call is on another Space.
 * **Written to disk as it records.** Each channel goes to `mic.wav` / `system.wav` (16 kHz, 16-bit)
   in the meeting's folder, aligned on one clock, so a crash, quit or sleep loses nothing. Quitting
   mid-meeting stops and saves it and waits up to 15 s for the transcript; whatever is left after a
@@ -144,7 +163,7 @@ afterwards.
 | `meeting.json` | Title, start/end, status, length, decode time, real-time factor, stop reason, system-audio state, word count, failed parts |
 | `mic.wav`, `system.wav` | The audio, while recording. Deleted once the transcript is saved unless **Keep audio after transcription** is on (about 115 MB per channel per hour). Always kept when part of the meeting couldn't be transcribed |
 
-**The Meetings tab** lists them (title, date, length, words, Recording / Transcribing / Ready /
+**The Meetings page** lists them (title, date, length, words, Recording / Transcribing / Ready /
 Partial (some parts couldn't be transcribed; audio kept) / Failed, search over titles and
 transcripts). A meeting opens with an editable title, the
 transcript with timestamps and speakers, find (with next/previous), **Copy transcript**, **Copy
@@ -194,13 +213,13 @@ The same files as the phone (`voiceapk/models`):
 | `moonshine/` | `preprocess.onnx`, `encode.int8.onnx`, `uncached_decode.int8.onnx`, `cached_decode.int8.onnx`, `tokens.txt` | Fast English (RTF ≈ 0.01 on Apple silicon) |
 | `whisper/` | `small-encoder.int8.onnx`, `small-decoder.int8.onnx`, `small-tokens.txt` | Hindi + English |
 
-**Default: whisper.cpp on the GPU.** The Setup's **Download** button fetches
-**`ggml-large-v3-turbo-q5_0.bin`** (548 MB) from this project's
+**Default: whisper.cpp on the GPU.** The full app includes Whisper. **Download** opens your browser for
+**`ggml-large-v3-turbo-q5_0.bin`** (574 MB) from this project's
 [`models-v1` release](https://github.com/CurlyRishabh/VoiceType/releases/tag/models-v1), the file
 Homebrew's `voicetype-model` cask installs too
 (SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`, checked on import).
 Any other whisper.cpp `ggml-*.bin` can be imported the same way; the newest import replaces the old
-one. Older setups keep working: the sherpa-onnx Whisper ONNX files and Moonshine can still be
+one. A valid installed binary takes priority over the bundled binary, then VoiceType tries ONNX. Older setups keep working: the sherpa-onnx Whisper ONNX files and Moonshine can still be
 imported as a folder (with `vad/`, `moonshine/`, `whisper/` inside), and if only Moonshine is
 present, English falls back to it.
 
@@ -256,9 +275,21 @@ Needs the Xcode Command Line Tools (`xcode-select --install`). Full Xcode isn't 
 ```bash
 cd mac
 scripts/build-dmg.sh      # fetches sherpa-onnx + whisper.cpp (checksum-verified), runs unit tests, builds,
-                          # signs ad-hoc with the sandbox entitlements, verifies them, makes the DMG
+                          # signs ad-hoc with the sandbox entitlements, verifies them, makes both DMGs
+scripts/build-dmg.sh --lite-only  # skip the Whisper weights and full image
 open build/VoiceType.dmg
 ```
+
+To test the first run without touching your installed VoiceType, build a separate test app. It has
+its own bundle id (`dev.offline.voicetype.firstrun`), so its own permissions and settings, and its own
+data folder (`~/Library/Application Support/VoiceType First Run`), so its own models, meetings and log:
+```bash
+FIRSTRUN_TEST=1 scripts/build-dmg.sh     # -> build/firstrun/VoiceType First Run.app (model inside, no DMG)
+open --env VOICETYPE_FIRSTRUN_RESET=1 "build/firstrun/VoiceType First Run.app"
+```
+`VOICETYPE_FIRSTRUN_RESET=1` makes the test app delete its own settings and data at launch; no other
+build obeys it. macOS permissions are reset with `tccutil reset All dev.offline.voicetype.firstrun`.
+Quit your installed VoiceType first: two copies would both hear the dictation key.
 
 Test the speech stack on real audio (any wav, m4a, mp3 or flac; uses the app's models folder,
 or `MODELS=/path`):
@@ -316,7 +347,7 @@ figures; compare engines with each other. Downloads and results live in `bench-d
 * **whisper.cpp** is the prebuilt `whisper.xcframework` from the official release (build b5454 =
   v1.9.5), pinned by SHA-256 in `scripts/fetch-whisper-cpp.sh`. Only its Apple-silicon slice is
   bundled. It runs inside the same sandbox with no network entitlement.
-* The hot key uses Carbon `RegisterEventHotKey` (no Input Monitoring permission needed). ⌥ Space
+* The fn and Right ⌥ keys use Input Monitoring. The ⌥ Space shortcut uses Carbon `RegisterEventHotKey` (no Input Monitoring permission needed). ⌥ Space
   normally types a non-breaking space; pick another shortcut if you need that.
 * Clipboard: the pasted text is marked *transient/concealed* so clipboard managers ignore it, and your
   previous clipboard is restored half a second later.

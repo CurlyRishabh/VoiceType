@@ -1,24 +1,38 @@
 import AppKit
 import AVFoundation
 import Charts
+import Combine
 import SwiftUI
 import VoiceTypeCore
 
-/// Tabs + shared view state (ObservableObject instead of @State: the Command Line Tools toolchain
+/// Pages + shared view state (ObservableObject instead of @State: the Command Line Tools toolchain
 /// has no SwiftUI macro plugin).
 final class MainModel: ObservableObject {
-    enum Section: Int, CaseIterable, Identifiable {
-        case home, history, scratchpad, meetings, dictionary, snippets, styles
-        var id: Int { rawValue }
+    enum Section: CaseIterable, Identifiable {
+        case home, meetings, dictionary, scratchpad, history, snippets, styles
+        var id: Self { self }
+        /// ⌘1 to ⌘7.
+        var number: Int { Self.allCases.firstIndex(of: self)! + 1 }
         var title: String {
             switch self {
             case .home: return "Home"
-            case .history: return "History"
-            case .scratchpad: return "Scratchpad"
             case .meetings: return "Meetings"
             case .dictionary: return "Dictionary"
+            case .scratchpad: return "Scratchpad"
+            case .history: return "History"
             case .snippets: return "Snippets"
             case .styles: return "Styles"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .home: return "house"
+            case .meetings: return "person.2"
+            case .dictionary: return "book.closed"
+            case .scratchpad: return "square.and.pencil"
+            case .history: return "clock.arrow.circlepath"
+            case .snippets: return "text.quote"
+            case .styles: return "wand.and.stars"
             }
         }
     }
@@ -53,48 +67,50 @@ final class MainModel: ObservableObject {
     @Published var confirmDeleteMeeting = false
 }
 
-/// The main window's toolbar: the four tabs in the middle, Settings on the right.
-final class MainToolbar: NSObject, NSToolbarDelegate {
-    private static let tabs = NSToolbarItem.Identifier("tabs")
+/// The main window: a sidebar that the ☰ button folds away, and the page.
+/// An AppKit split view, so macOS gives it the usual sidebar (full height, remembered width and state,
+/// slides over the page when the window is narrow) and SwiftUI only draws the two sides.
+final class MainSplitController: NSSplitViewController, NSToolbarDelegate {
+    private static let menu = NSToolbarItem.Identifier("menu")
     private static let settings = NSToolbarItem.Identifier("settings")
+
+    /// Room for a meeting's row of buttons. A window too narrow for this and the sidebar folds the
+    /// sidebar away by itself, and brings it back when there is room again.
+    static let pageWidth: CGFloat = 720
 
     private let model: MainModel
     private let onSettings: () -> Void
-    private let segments: NSSegmentedControl
+    private var pageTitle: AnyCancellable?
 
-    init(model: MainModel, onSettings: @escaping () -> Void) {
+    init(app: AppDelegate, model: MainModel, onSettings: @escaping () -> Void) {
         self.model = model
         self.onSettings = onSettings
-        segments = NSSegmentedControl(labels: MainModel.Section.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-        super.init()
-        segments.target = self
-        segments.action = #selector(pick)
-        segments.setAccessibilityLabel("Sections")
-        segments.selectedSegmentBezelColor = Mist.accentNS
-        sync()
+        super.init(nibName: nil, bundle: nil)
+        let sidebar = NSSplitViewItem(sidebarWithViewController: NSHostingController(rootView: SidebarView(model: model)))
+        sidebar.minimumThickness = 180
+        sidebar.maximumThickness = 240
+        let page = NSSplitViewItem(viewController: NSHostingController(rootView: MainView(app: app, model: model)))
+        page.minimumThickness = Self.pageWidth
+        splitViewItems = [sidebar, page]
+        splitView.autosaveName = "VoiceTypeSidebar"
     }
 
-    func attach(to window: NSWindow) {
-        let toolbar = NSToolbar(identifier: "VoiceTypeMain")
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
+
+    func attachToolbar(to window: NSWindow) {
+        // The page's name in the title bar: with the sidebar folded away it says where you are.
+        pageTitle = model.$section.sink { [weak window] in window?.title = $0.title }
+        let toolbar = NSToolbar(identifier: "VoiceTypeMainV2")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
-        toolbar.centeredItemIdentifiers = [Self.tabs]
         window.toolbar = toolbar
         window.toolbarStyle = .unified
-        window.titleVisibility = .hidden
-    }
-
-    /// Shows the model's tab as selected (after the tab was changed from code).
-    func sync() { segments.selectedSegment = model.section.rawValue }
-
-    @objc private func pick() {
-        if let s = MainModel.Section(rawValue: segments.selectedSegment) { model.section = s }
     }
 
     @objc private func openSettings() { onSettings() }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.tabs, .flexibleSpace, Self.settings]
+        [.flexibleSpace, Self.menu, .sidebarTrackingSeparator, .flexibleSpace, Self.settings]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -103,21 +119,64 @@ final class MainToolbar: NSObject, NSToolbarDelegate {
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
+        item.isBordered = true
+        item.target = self
         switch id {
-        case Self.tabs:
-            item.label = "Sections"
-            item.view = segments
+        case Self.menu:
+            item.label = "Sidebar"
+            item.toolTip = "Show or hide the sidebar (⌃⌘S)"
+            item.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Show or hide the sidebar")
+            item.action = #selector(toggleSidebar)
         case Self.settings:
             item.label = "Settings"
-            item.toolTip = "Settings"
+            item.toolTip = "Settings (⌘,)"
             item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-            item.isBordered = true
-            item.target = self
             item.action = #selector(openSettings)
         default:
             return nil
         }
         return item
+    }
+}
+
+/// The pages: the ones you come back to on top, then the two that change what is typed. In the
+/// middle of the window's height, near the pointer: a List always starts at the top.
+private struct SidebarView: View {
+    @ObservedObject var model: MainModel
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            rows([.home, .meetings, .dictionary, .scratchpad, .history])
+            Text("Writing").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .padding(.leading, 10).padding(.top, 14).padding(.bottom, 2).accessibilityAddTraits(.isHeader)
+            rows([.snippets, .styles])
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+    }
+
+    private func rows(_ pages: [MainModel.Section]) -> some View {
+        ForEach(pages) { page in
+            let selected = model.section == page
+            Button { model.section = page } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: page.symbol).foregroundStyle(selected ? Mist.accent : .secondary)
+                        .frame(width: 22).accessibilityHidden(true)
+                    Text(page.title)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 14))
+                .padding(.horizontal, 8).frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Mist.accent.opacity(0.16) : .clear)
+                    .strokeBorder(selected && contrast == .increased ? Mist.accent : .clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("⌘\(page.number)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 }
 
@@ -141,10 +200,14 @@ struct MainView: View {
             // Cap the readable width and centre it, so full screen doesn't stretch rows and tiles edge to edge.
             .frame(maxWidth: 980, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity)
-            Divider()
-            StatusFooter(app: app, model: model).background(Mist.bar)
+            // Home starts with the same status in its own card.
+            if model.section != .home {
+                Divider()
+                StatusFooter(app: app, model: model).background(Mist.bar)
+            }
         }
-        .frame(minWidth: 720, minHeight: 480) // room for the seven tabs in the toolbar
+        .frame(minWidth: MainSplitController.pageWidth, minHeight: 480)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh += 1 }
         .background(Mist.window)
         .tint(Mist.accent)
     }
@@ -182,11 +245,11 @@ private struct HomeView: View {
                     HStack {
                         Text("Recent").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
                         Spacer()
-                        Button("See all") { app.showMainWindow(.history) }.buttonStyle(.link)
+                        Button("See all") { model.section = .history }.buttonStyle(.link).foregroundStyle(Mist.accent)
                     }
                     VStack(spacing: 0) {
                         ForEach(history.items.prefix(3)) { item in
-                            HistoryRow(item: item, model: model, onDelete: { history.delete(item) })
+                            HistoryRow(item: item, model: model, isPreview: true, onDelete: { history.delete(item) })
                         }
                     }
                     .padding(4)
@@ -226,14 +289,14 @@ private struct StatusCard: View {
                 .frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(problem ?? (app.isPaused ? "Paused" : "Ready")).font(.system(size: 15, weight: .semibold))
-                Text(problem != nil ? "Fix this so VoiceType can type for you."
+                Text(problem != nil ? (app.firstRun.blocker != nil ? "Open Try dictation to see what to do." : "You can also start hands-free from the menu bar.")
                      : app.isPaused ? "\(TriggerKey.current.short) is off for up to an hour. \(SpeechModelInfo.name(app)) is loaded."
-                     : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)), runs only on this Mac.")
+                     : "Hold \(TriggerKey.current.short) in any app and speak. Your voice stays on this Mac.")
                     .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if problem != nil {
-                Button("Fix") { app.showOnboarding() }
+                Button("Try dictation…") { app.showCard() }
             } else {
                 Button(app.isPaused ? "Resume" : "Pause for 1 hour") { app.togglePause(); model.refresh += 1 }
             }
@@ -252,18 +315,21 @@ private struct Dashboard: View {
 
     var body: some View {
         let entries = history.items.map { UsageStats.Entry(date: $0.date, text: $0.text, audioMillis: $0.audioMillis, app: $0.app) }
-        let s = UsageStats.lastSevenDays(entries)
+        let now = Date()
+        let s = UsageStats.lastSevenDays(entries, now: now)
         if s.words > 0 {
-            let streak = UsageStats.streak(entries)
-            let apps = UsageStats.topApps(entries)
-            let perDay = UsageStats.wordsPerDay(entries)
+            let streak = UsageStats.streak(entries, now: now)
+            let apps = UsageStats.topApps(entries, now: now)
+            let perDay = UsageStats.wordsPerDay(entries, now: now)
             let maxWords = perDay.map(\.words).max() ?? 0
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     StatTile(label: "Words · 7 days", value: s.words.formatted())
                     // wpm needs dictations with a known length; older history has none.
                     StatTile(label: "Speaking pace", value: s.wordsPerMinute > 0 ? "\(s.wordsPerMinute) wpm" : "—")
-                    StatTile(label: "Saved vs typing", value: "\(s.minutesSaved) min")
+                        .help("Your words per minute. Shows after a few seconds of dictation.")
+                    StatTile(label: "Saved vs typing", value: s.savedText)
+                        .help("Compared with typing the same words at 45 words per minute.")
                     StatTile(label: "Streak", value: "\(streak) day\(streak == 1 ? "" : "s")")
                 }
                 HStack(alignment: .top, spacing: 10) {
@@ -347,10 +413,16 @@ enum SpeechModelInfo {
         AppSettings.engineSpec(app.models).kind == .fastEnglish ? .moonshine : .whisper
     }
 
+    static func status(_ app: AppDelegate, _ slot: ModelSlot) -> String {
+        guard app.models.isReady(slot) else { return "Missing" }
+        let source = app.models.roots.isBuiltIn(slot) ? "Built in" : "Installed"
+        return source + " · " + ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file)
+    }
+
     static func name(_ app: AppDelegate) -> String {
         let spec = AppSettings.engineSpec(app.models)
         guard spec.kind == .hindiEnglish else { return "Moonshine Base" }
-        if let cpp = Recognizers.whisperCppModel(spec, modelsRoot: app.models.root) {
+        if let cpp = Recognizers.whisperCppModel(spec, roots: app.models.roots) {
             // "large-v3-turbo-q5_0" -> "large-v3-turbo": the quantisation suffix is noise here.
             return "Whisper " + ModelLayout.whisperCppName(cpp).replacingOccurrences(of: "-q[0-9]+_[0-9a-z]+$", with: "", options: .regularExpression)
         }
@@ -373,11 +445,10 @@ private struct StatusFooter: View {
             Text(problem ?? "\(app.isPaused ? "Paused" : "Ready") · \(SpeechModelInfo.name(app)) · runs only on this Mac")
                 .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
             Spacer(minLength: 8)
-            if problem != nil { Button("Fix") { app.showOnboarding() }.controlSize(.small) }
+            if problem != nil { Button("Try dictation…") { app.showCard() }.controlSize(.small) }
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh += 1 }
     }
 }
 
@@ -427,7 +498,7 @@ private struct HistoryView: View {
                 VStack(spacing: 6) {
                     Text(history.items.isEmpty ? "Nothing yet" : "No matches").font(.system(size: 15, weight: .semibold))
                     if history.items.isEmpty {
-                        Text("Hold \(TriggerKey.current.short) anywhere and start talking. Double-tap it\(KeyMonitor.handsFreeShortcutOn ? " (or press ⇧⌥ Space)" : "") for hands-free; esc cancels.")
+                        Text("Hold the dictation key and start talking. Double-tap it for hands-free, or start from the menu bar.")
                             .font(.system(size: 13)).foregroundColor(.secondary).multilineTextAlignment(.center)
                     }
                 }
@@ -455,16 +526,21 @@ private struct HistoryView: View {
 private struct HistoryRow: View {
     let item: HistoryStore.Item
     @ObservedObject var model: MainModel
+    /// On Home: with the day, which has no heading there, and the start of the text only.
+    var isPreview = false
     let onDelete: () -> Void
     private var hovering: Bool { model.hoveredHistory == item.id }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(item.date.formatted(date: .omitted, time: .shortened))
-                .font(.system(size: 12).monospacedDigit()).foregroundColor(.secondary)
-                .frame(width: 64, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.text).font(.system(size: 14)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if isPreview { Text(day) }
+                Text(item.date.formatted(date: .omitted, time: .shortened))
+            }
+            .font(.system(size: 12).monospacedDigit()).foregroundColor(.secondary)
+            .frame(width: 64, alignment: .leading).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.text).font(.system(size: 14)).lineLimit(isPreview ? 2 : nil).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !meta.isEmpty { Text(meta).font(.system(size: 12)).foregroundColor(.secondary) }
             }
             Spacer(minLength: 0)
@@ -483,6 +559,12 @@ private struct HistoryRow: View {
             Divider()
             Button("Delete", role: .destructive, action: onDelete)
         }
+    }
+
+    private var day: String {
+        if Calendar.current.isDateInToday(item.date) { return "Today" }
+        if Calendar.current.isDateInYesterday(item.date) { return "Yesterday" }
+        return item.date.formatted(.dateTime.day().month(.abbreviated))
     }
 
     /// "Slack · Casual · hands-free 0:42"
@@ -699,39 +781,13 @@ struct SettingsPane: View {
     @AppStorage(Key.meetingScreenNames) var meetingScreenNames = true
     @ObservedObject private var voiceStore = VoiceStore.shared
 
-    private struct Issue: Identifiable {
-        let id: String
-        let button: String
-        let action: () -> Void
-    }
-
-    /// Only what still needs doing; an empty list collapses to one "all set" row.
-    private var issues: [Issue] {
-        var out: [Issue] = []
-        // Each asks macOS first (which lists VoiceType in System Settings), then opens the pane on later presses.
-        func ask(_ kind: Permissions.Kind, _ title: String) {
-            guard !Permissions.isGranted(kind) else { return }
-            out.append(Issue(id: title, button: Permissions.buttonTitle(kind)) {
-                Permissions.request(kind) {
-                    if kind == .inputMonitoring { app.applyTrigger() }
-                    model.refresh += 1
-                }
-            })
-        }
-        ask(.microphone, "Microphone")
-        ask(.accessibility, "Accessibility (auto-paste)")
-        if trigger != TriggerKey.optionSpace.rawValue { ask(.inputMonitoring, "Input Monitoring (\(TriggerKey.current.title) key)") }
-        if trigger == TriggerKey.fn.rawValue, FnKeySetting.isDoNothing == false {
-            out.append(Issue(id: "Set “Press fn key to” to Do Nothing", button: "Open Keyboard Settings") {
-                FnKeySetting.openKeyboardSettings()
-            })
-        }
-        return out
+    private func refreshPermissions() {
+        app.refreshTrigger()
+        model.refresh += 1
     }
 
     var body: some View {
         let _ = model.refresh
-        let issues = self.issues
         let slot = SpeechModelInfo.slot(app)
         let modelReady = app.models.isReady(slot)
         Form {
@@ -806,32 +862,16 @@ struct SettingsPane: View {
                 }
             }
             Section("Setup") {
-                if issues.isEmpty {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(.green).accessibilityHidden(true)
-                        Text("Permissions are all set")
-                        Spacer()
-                        Button("Run setup again") { app.showOnboarding() }
-                    }
-                } else {
-                    ForEach(issues) { issue in
-                        HStack {
-                            Image(systemName: "exclamationmark.circle.fill").foregroundColor(.orange).accessibilityHidden(true)
-                            Text(issue.id)
-                            Spacer()
-                            Button(issue.button, action: issue.action)
-                        }
-                    }
-                    if [Permissions.Kind.microphone, .accessibility, .inputMonitoring].contains(where: { Permissions.hasAsked($0) && !Permissions.isGranted($0) }) {
-                        Text("VoiceType is already in those lists in System Settings. Switch it on there; you don’t need to add it.")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    Button("Run setup again") { app.showOnboarding() }
+                if !Permissions.isGranted(.microphone) {
+                    PermissionRow(kind: .microphone) { Permissions.request(.microphone, then: refreshPermissions) }
                 }
+                OptionalRows(app: app, refresh: refreshPermissions)
+                if let problem = app.keyProblem { Text("\(problem).").foregroundStyle(.secondary) }
+                Button("Try dictation…") { app.showCard() }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Speech model")
-                        Text(modelReady ? "\(SpeechModelInfo.name(app)) · \(ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file))" : "Not imported")
+                        Text(modelReady ? "\(SpeechModelInfo.name(app)) · \(SpeechModelInfo.status(app, slot))" : "Not imported")
                             .font(.caption).foregroundColor(modelReady ? .secondary : .orange)
                     }
                     Spacer()
@@ -840,6 +880,20 @@ struct SettingsPane: View {
                         Button("Import model…") { app.importModels { model.importReport = $0; model.refresh += 1 } }
                     }
                     .fixedSize()
+                }
+                if app.models.roots.bundledWhisper != nil && !app.models.roots.isBuiltIn(.whisper) {
+                    Button("Use built-in model") {
+                        let alert = NSAlert()
+                        alert.messageText = "Remove installed Whisper models?"
+                        alert.informativeText = "This removes Whisper files from the shared models folder, including any Homebrew copy."
+                        alert.addButton(withTitle: "Cancel")
+                        alert.addButton(withTitle: "Use built-in model")
+                        guard alert.runModal() == .alertSecondButtonReturn else { return }
+                        app.changeModel({ try app.models.roots.useBuiltInModel(); return "" }) {
+                            model.importReport = $0
+                            model.refresh += 1
+                        }
+                    }
                 }
                 if !model.importReport.isEmpty { Text(model.importReport).font(.caption).textSelection(.enabled) }
             }
@@ -910,7 +964,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingShortcut) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Meeting shortcut: \(KeyMonitor.meetingShortcutTitle)")
-                    Text("Starts and stops a meeting recording from any app, which then no longer gets ⌃⌥R (in JetBrains IDEs it is Run…). Recording is also in the menu bar and the Meetings tab.")
+                    Text("Starts and stops a meeting recording from any app, which then no longer gets ⌃⌥R (in JetBrains IDEs it is Run…). Recording is also in the menu bar and on the Meetings page.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
@@ -1054,8 +1108,7 @@ struct SettingsPane: View {
                         .foregroundColor(app.models.isReady(slot) ? .green : .secondary).accessibilityHidden(true)
                     Text(slot.title)
                     Spacer()
-                    Text(slot == .vad && app.models.isVADBuiltIn ? "built in" :
-                            (app.models.isReady(slot) ? ByteCountFormatter.string(fromByteCount: app.models.size(slot), countStyle: .file) : "missing"))
+                    Text(SpeechModelInfo.status(app, slot))
                         .foregroundColor(.secondary)
                 }
             }

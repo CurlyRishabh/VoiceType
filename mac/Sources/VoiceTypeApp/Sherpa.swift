@@ -65,18 +65,23 @@ extension SpeechRecognizing {
 }
 
 enum Recognizers {
-    /// Hindi + English uses whisper.cpp (Metal GPU) when a `ggml-*.bin` model is imported, otherwise
+    /// Hindi + English uses whisper.cpp (Metal GPU) when a `ggml-*.bin` model is available, otherwise
     /// sherpa-onnx Whisper. Fast English is always sherpa-onnx Moonshine.
-    static func make(_ spec: EngineSpec, modelsRoot: URL) throws -> SpeechRecognizing {
-        if let model = whisperCppModel(spec, modelsRoot: modelsRoot) {
-            return try WhisperCppRecognizer(spec: spec, model: model)
+    static func make(_ spec: EngineSpec, roots: ModelRoots) throws -> SpeechRecognizing {
+        if let model = whisperCppModel(spec, roots: roots) {
+            do { return try WhisperCppRecognizer(spec: spec, model: model) } catch {
+                // An installed model that is damaged must not stop an app that has a good one inside.
+                guard let builtIn = roots.bundledWhisper, builtIn != model else { throw error }
+                NSLog("VoiceType: the installed speech model did not load; using the built-in one")
+                return try WhisperCppRecognizer(spec: spec, model: builtIn)
+            }
         }
-        return try SherpaRecognizer(spec: spec, modelsRoot: modelsRoot)
+        return try SherpaRecognizer(spec: spec, roots: roots)
     }
 
-    static func whisperCppModel(_ spec: EngineSpec, modelsRoot: URL) -> URL? {
+    static func whisperCppModel(_ spec: EngineSpec, roots: ModelRoots) -> URL? {
         guard spec.kind == .hindiEnglish else { return nil }
-        return ModelLayout.whisperCpp(modelsRoot.appendingPathComponent(ModelSlot.whisper.rawValue))
+        return roots.whisperCpp
     }
 }
 
@@ -86,7 +91,7 @@ final class SherpaRecognizer: SpeechRecognizing {
     private let recognizer: OpaquePointer
     var name: String { spec.kind == .fastEnglish ? "moonshine" : "whisper-onnx" }
 
-    init(spec: EngineSpec, modelsRoot: URL) throws {
+    init(spec: EngineSpec, roots: ModelRoots) throws {
         self.spec = spec
         let s = CStrings()
         var config = SherpaOnnxOfflineRecognizerConfig()
@@ -98,7 +103,7 @@ final class SherpaRecognizer: SpeechRecognizing {
 
         switch spec.kind {
         case .fastEnglish:
-            guard let f = ModelLayout.moonshine(modelsRoot.appendingPathComponent(ModelSlot.moonshine.rawValue)) else {
+            guard let f = roots.moonshine else {
                 throw EngineError("Fast English model not imported (Settings → Models).")
             }
             config.model_config.tokens = s(f.tokens)
@@ -114,7 +119,7 @@ final class SherpaRecognizer: SpeechRecognizing {
             case .whisper: break
             }
         case .hindiEnglish:
-            guard let f = ModelLayout.whisper(modelsRoot.appendingPathComponent(ModelSlot.whisper.rawValue)),
+            guard let f = roots.whisperONNX,
                   case let .whisper(enc, dec) = f.kind else {
                 throw EngineError("Hindi + English model not imported (Settings → Models).")
             }
@@ -349,9 +354,14 @@ enum MeetingSpeakers {
                 return nil
             }
             (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+            // They split people too. Prints made for this stay in memory, whatever "Remember voices" says.
+            if count > 1, let printer = SherpaVoicePrinter(model: models.embedding) {
+                (labelled, count) = SpeakerAssign.joined(labelled, prints: voicePrints(labelled, reader: reader, printer: printer, short: true))
+            }
         }
-        // One other person: still a voice (1), so it can be named and remembered.
-        if count == 1 {
+        // One other person: still a voice (1), so it can be named and remembered. (Joined voices keep
+        // theirs: a line whose voice could not be told stays "Others".)
+        if count == 1, !labelled.contains(where: { $0.voice != nil }) {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
         }
         // Names: the call app's screen first (it knows who is talking). Voices the screen gives the same
@@ -385,8 +395,9 @@ enum MeetingSpeakers {
         return found
     }
 
-    /// One print per voice: its longest clear stretches (up to 45 s), averaged.
-    static func voicePrints(_ segments: [TranscriptSegment], reader: WavReader, printer: SherpaVoicePrinter) -> [Int: [Float]] {
+    /// One print per voice: its longest clear stretches (up to 45 s), averaged. `short`: a voice with
+    /// only short lines gets a rough one, from all of them in a row.
+    static func voicePrints(_ segments: [TranscriptSegment], reader: WavReader, printer: SherpaVoicePrinter, short: Bool = false) -> [Int: [Float]] {
         let sr = Double(sampleRate)
         var out: [Int: [Float]] = [:]
         let byVoice = Dictionary(grouping: segments.filter { $0.channel == .others && $0.voice != nil }, by: { $0.voice! })
@@ -399,6 +410,14 @@ enum MeetingSpeakers {
                 guard let p = printer.print(audio) else { continue }
                 parts.append((p, s.end - s.start))
                 total += s.end - s.start
+            }
+            if parts.isEmpty, short {
+                var audio: [Float] = []
+                for s in segs where s.end > s.start && audio.count < 45 * sampleRate {
+                    let from = Int(s.start * sr)
+                    audio += reader.read(from..<min(Int(s.end * sr), from + 45 * sampleRate - audio.count))
+                }
+                if let p = printer.print(audio) { parts = [(p, 1)] }
             }
             let mean = VoiceLibrary.mean(parts)
             if !mean.isEmpty { out[v] = mean }
