@@ -35,7 +35,9 @@ struct AppIdentityTests {
     }
 
     @Test func testBuildDoesNotRunNextToTheRealApp() {
-        #expect(AppIdentity.conflicts(AppIdentity.testBundleID) == [AppIdentity.testBundleID, AppIdentity.bundleID])
-        #expect(AppIdentity.conflicts(AppIdentity.bundleID) == [AppIdentity.bundleID])
+        for id in [AppIdentity.testBundleID, AppIdentity.bundleID] { // whichever starts second
+            #expect(Set(AppIdentity.conflicts(id)) == [AppIdentity.testBundleID, AppIdentity.bundleID])
+        }
+        #expect(AppIdentity.conflicts("dev.other") == ["dev.other"])
     }
 }

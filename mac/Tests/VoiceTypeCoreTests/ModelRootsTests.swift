@@ -115,7 +115,7 @@ struct ModelRootsTests {
     /// Every point where a quit or crash can stop the seeding: the next launch ends with one model, known
     /// as built in, and nothing left over.
     @Test func interruptedSeedStartsOver() throws {
-        let file = "whisper/ggml-default.bin", marker = "whisper/.seeded-from-bundle", staged = "whisper/.seeding"
+        let file = "whisper/ggml-default.bin", staged = "whisper/.seeding"
         func seed(_ build: String) throws { try roots.seedWhisper(build: build, bundlePath: "/Applications/VoiceType.app") }
         func check(_ text: String, _ comment: Comment) throws {
             #expect(try String(contentsOf: user.appendingPathComponent(file), encoding: .utf8) == text, comment)
@@ -129,17 +129,20 @@ struct ModelRootsTests {
         try seed("1")
         try check("one", "stopped while copying")
 
-        let record = try Data(contentsOf: user.appendingPathComponent(marker))
         try FileManager.default.moveItem(at: user.appendingPathComponent(file), to: user.appendingPathComponent(staged))
         #expect(roots.isReady(.whisper)) // the bundled model meanwhile
         try seed("1")
         try check("one", "stopped after the marker, before the model")
 
         try write(bundle, file, "two")
-        try FileManager.default.removeItem(at: user.appendingPathComponent(file))
-        try record.write(to: user.appendingPathComponent(marker))
+        struct Quit: Error {}
+        #expect(throws: Quit.self) {
+            try roots.seedWhisper(build: "2", bundlePath: "/Applications/VoiceType.app", publish: { _, _ in throw Quit() })
+        }
+        let lite = ModelRoots(user: user) // has no model of its own
+        #expect(try String(contentsOf: #require(lite.whisperCpp), encoding: .utf8) == "one", "an update stopped before the swap")
         try seed("2")
-        try check("two", "an update stopped after the old model was removed")
+        try check("two", "the update after that")
         try write(bundle, file, "three")
         try seed("3")
         try check("three", "and later updates still arrive")

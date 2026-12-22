@@ -9,15 +9,15 @@ import VoiceTypeCore
 /// has no SwiftUI macro plugin).
 final class MainModel: ObservableObject {
     enum Section: CaseIterable, Identifiable {
-        case home, meetings, dictionary, history, scratchpad, snippets, styles
+        case home, meetings, dictionary, scratchpad, history, snippets, styles
         var id: Self { self }
         var title: String {
             switch self {
             case .home: return "Home"
             case .meetings: return "Meetings"
             case .dictionary: return "Dictionary"
-            case .history: return "History"
             case .scratchpad: return "Scratchpad"
+            case .history: return "History"
             case .snippets: return "Snippets"
             case .styles: return "Styles"
             }
@@ -27,8 +27,8 @@ final class MainModel: ObservableObject {
             case .home: return "house"
             case .meetings: return "person.2"
             case .dictionary: return "book.closed"
-            case .history: return "clock.arrow.circlepath"
             case .scratchpad: return "square.and.pencil"
+            case .history: return "clock.arrow.circlepath"
             case .snippets: return "text.quote"
             case .styles: return "wand.and.stars"
             }
@@ -144,7 +144,7 @@ private struct SidebarView: View {
     var body: some View {
         // A click on empty space clears a List's selection: the page stays.
         List(selection: Binding<MainModel.Section?>(get: { model.section }, set: { if let s = $0 { model.section = s } })) {
-            rows([.home, .meetings, .dictionary, .history, .scratchpad])
+            rows([.home, .meetings, .dictionary, .scratchpad, .history])
             Section("Writing") { rows([.snippets, .styles]) }
         }
         .listStyle(.sidebar)
@@ -229,7 +229,7 @@ private struct HomeView: View {
                     }
                     VStack(spacing: 0) {
                         ForEach(history.items.prefix(3)) { item in
-                            HistoryRow(item: item, model: model, showsDay: true, onDelete: { history.delete(item) })
+                            HistoryRow(item: item, model: model, isPreview: true, onDelete: { history.delete(item) })
                         }
                     }
                     .padding(4)
@@ -271,7 +271,7 @@ private struct StatusCard: View {
                 Text(problem ?? (app.isPaused ? "Paused" : "Ready")).font(.system(size: 15, weight: .semibold))
                 Text(problem != nil ? (app.firstRun.blocker != nil ? "Open Try dictation to see what to do." : "You can also start hands-free from the menu bar.")
                      : app.isPaused ? "\(TriggerKey.current.short) is off for up to an hour. \(SpeechModelInfo.name(app)) is loaded."
-                     : "Hold \(TriggerKey.current.short) anywhere and start talking. \(SpeechModelInfo.name(app)) runs only on this Mac.")
+                     : "Hold \(TriggerKey.current.short) in any app and speak. Your voice stays on this Mac.")
                     .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -295,11 +295,12 @@ private struct Dashboard: View {
 
     var body: some View {
         let entries = history.items.map { UsageStats.Entry(date: $0.date, text: $0.text, audioMillis: $0.audioMillis, app: $0.app) }
-        let s = UsageStats.lastSevenDays(entries)
+        let now = Date()
+        let s = UsageStats.lastSevenDays(entries, now: now)
         if s.words > 0 {
-            let streak = UsageStats.streak(entries)
-            let apps = UsageStats.topApps(entries)
-            let perDay = UsageStats.wordsPerDay(entries)
+            let streak = UsageStats.streak(entries, now: now)
+            let apps = UsageStats.topApps(entries, now: now)
+            let perDay = UsageStats.wordsPerDay(entries, now: now)
             let maxWords = perDay.map(\.words).max() ?? 0
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
@@ -505,21 +506,21 @@ private struct HistoryView: View {
 private struct HistoryRow: View {
     let item: HistoryStore.Item
     @ObservedObject var model: MainModel
-    /// On Home the rows have no day heading above them.
-    var showsDay = false
+    /// On Home: with the day, which has no heading there, and the start of the text only.
+    var isPreview = false
     let onDelete: () -> Void
     private var hovering: Bool { model.hoveredHistory == item.id }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                if showsDay { Text(day) }
+                if isPreview { Text(day) }
                 Text(item.date.formatted(date: .omitted, time: .shortened))
             }
             .font(.system(size: 12).monospacedDigit()).foregroundColor(.secondary)
             .frame(width: 64, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.text).font(.system(size: 14)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(item.text).font(.system(size: 14)).lineLimit(isPreview ? 2 : nil).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !meta.isEmpty { Text(meta).font(.system(size: 12)).foregroundColor(.secondary) }
             }
             Spacer(minLength: 0)

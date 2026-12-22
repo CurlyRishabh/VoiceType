@@ -7,7 +7,7 @@ struct SnippetsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Say a short cue and VoiceType types the saved text instead: an email address, a link, an intro, a prompt you use often. {date}, {time} and {day} are filled in when it’s typed. A cue works inside a sentence too, unless it’s marked “on its own”. A dictation with a snippet is typed exactly as saved (no AI polish).")
+            Text("Say a short cue and VoiceType types the saved text: an email address, a link, a prompt you use often. {date}, {time} and {day} are filled in. The saved text is never polished by AI.")
                 .font(.system(size: 13)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             form
             if model.snippetEditing == nil, model.snippetTrigger.isEmpty, model.snippetText.isEmpty {
@@ -57,7 +57,7 @@ struct SnippetsView: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Mist.border))
                     .accessibilityLabel("Type this")
                 if model.snippetText.isEmpty {
-                    Text("Type this (e.g. https://cal.com/you)").font(.system(size: 13)).foregroundColor(.secondary)
+                    Text(verbatim: "Type this (e.g. https://cal.com/you)").font(.system(size: 13)).foregroundColor(.secondary)
                         .padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false)
                 }
             }

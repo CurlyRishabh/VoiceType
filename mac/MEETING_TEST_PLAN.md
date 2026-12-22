@@ -154,9 +154,9 @@ Use the test build, so your own VoiceType keeps its data: quit VoiceType, run
 3. Close the card while it still says it is typing, then reopen it: it is empty.
 4. Right ⌥ as the key: hold it, press the left ⌥ too, release the right one first. The recording ends.
 5. An update that loses a permission: install a build with another signature over a finished one. The
-   card opens once and says macOS forgot it; it does not open again at the next launch.
-6. Main window: ☰ and ⌃⌘S fold the sidebar away; quit and reopen: it
-   stays that way. Make the window narrow: the sidebar goes by itself and comes back when it is wide.
+   card opens once and says that an update can switch it off; the next launch does not open it again.
+6. Main window: ☰ and ⌃⌘S fold the sidebar away; quit and reopen: it stays that way. Make the
+   window narrow: the sidebar goes by itself and comes back when it is wide.
    ↑ and ↓ move through the pages while the sidebar has the focus, and stay in a text field that has it.
 7. Dictate into TextEdit, Slack, Chrome and Notes: the text is pasted, not just copied. If it is only
    copied, the notice says "Copied. Press ⌘V to paste"; check

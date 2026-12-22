@@ -9,10 +9,11 @@ public enum AppIdentity {
     static let testFolder = "VoiceType First Run"
     public static let bundleID = "dev.offline.voicetype.mac"
 
-    /// Apps that must not run next to this one: a second copy, and for the test build also the real
-    /// VoiceType, which would hear the same key and save the practice to the owner's History.
+    /// Apps that must not run next to this one: a second copy, and the real VoiceType and the test
+    /// build next to each other. Both would hear the key, and the practice would land in the owner's History.
     public static func conflicts(_ bundleID: String?) -> [String] {
-        [bundleID ?? ""] + (isTest(bundleID) ? [Self.bundleID] : [])
+        let packaged = [Self.bundleID, testBundleID], id = bundleID ?? ""
+        return packaged.contains(id) ? packaged : [id]
     }
 
     public static func isTest(_ bundleID: String?) -> Bool { bundleID == testBundleID }

@@ -78,12 +78,12 @@ struct PermissionRow: View {
         if Permissions.isLost(kind) {
             // The new list of macOS 27.3 opens with its own steps; the old lists keep a dead entry.
             return kind == .accessibility && Permissions.usesProtectionOverride
-                ? "macOS forgot this after an update. Allow it again."
-                : "macOS forgot this after an update. Remove VoiceType from the list (−), then allow it again."
+                ? "An update can switch this off. Allow it again."
+                : "An update can switch this off. Remove VoiceType from the list (−), then allow it again."
         }
         switch kind {
         case .microphone: return "Required for dictation. Audio stays on this Mac."
-        case .accessibility: return "Now the text is copied and you press ⌘V."
+        case .accessibility: return "Without this, the text is copied and you press ⌘V."
         case .inputMonitoring: return "macOS asks you to quit and reopen VoiceType once."
         }
     }
@@ -161,7 +161,7 @@ struct CardView: View {
             .font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
         if status.card == .dictate, let problem = key.cardProblem(active: app.activeKey != nil) {
             Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        } else if let detail = status.card.detail(heard: !model.text.isEmpty, handsFree: recording && app.dictation.handsFree) {
+        } else if let detail = status.detail(heard: !model.text.isEmpty, handsFree: recording && app.dictation.handsFree) {
             Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         switch status.card {
@@ -181,7 +181,7 @@ struct CardView: View {
                 .buttonStyle(.borderedProminent).disabled(status.microphone != .allowed)
             if status.complete {
                 OptionalRows(app: app, refresh: refresh)
-            } else if key == .fn, FnKeySetting.isDoNothing == false {
+            } else if key == .fn, FnKeySetting.isDoNothing != true {
                 KeyboardSettingRow()
             }
             footer(key, close: status.complete)
@@ -264,7 +264,7 @@ struct CardView: View {
     /// macOS 27.3: the switch is several steps deep, so they are listed before the user is sent there.
     @ViewBuilder private var pasteSteps: some View {
         Text("Paste automatically").font(.title2.bold())
-        Text("Now the text is copied and you press ⌘V. To paste by itself:").foregroundStyle(.secondary)
+        Text("Now the text is copied and you press ⌘V. To change that:").foregroundStyle(.secondary)
         VStack(alignment: .leading, spacing: 6) {
             Text("1. Click Open Privacy & Security.")
             Text("2. Open System & App Protection Override.")

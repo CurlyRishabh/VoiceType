@@ -225,6 +225,20 @@ struct AppStyleTests {
         #expect(UsageStats.topApps(entries, now: now, calendar: cal) == [.init(app: "Slack", percent: 100)])
     }
 
+    /// In Santiago the clocks changed at midnight: 7 September 2025 starts at 1:00.
+    @Test func weekSurvivesAClockChangeAtMidnight() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/Santiago")!
+        func at(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            cal.date(from: DateComponents(year: 2025, month: 9, day: day, hour: hour, minute: minute))!
+        }
+        let now = at(7, 12, 0)
+        let entries = (1...7).map { UsageStats.Entry(date: at($0, $0 == 7 ? 9 : 0, 30), text: "one two", audioMillis: nil, app: "Slack") }
+        #expect(UsageStats.lastSevenDays(entries, now: now, calendar: cal).words == 14)
+        #expect(UsageStats.wordsPerDay(entries, now: now, calendar: cal).map(\.words) == Array(repeating: 2, count: 7))
+        #expect(UsageStats.streak(entries, now: now, calendar: cal) == 7)
+    }
+
     @Test func savedTimeSaysWhatItKnows() {
         #expect(UsageStats(words: 6, speakingMinutes: 0, timedWords: 0).savedText == "—")      // no length known
         #expect(UsageStats(words: 6, speakingMinutes: 0.03).savedText == "<1 min")

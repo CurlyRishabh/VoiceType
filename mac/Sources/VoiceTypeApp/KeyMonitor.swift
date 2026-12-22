@@ -190,6 +190,9 @@ final class KeyMonitor {
         return event
     }
 
+    /// A press that only the card heard is still down.
+    var cardHoldsPress: Bool { activeKey == nil && triggerDown }
+
     /// The card is no longer the key window: a release would not arrive here, so the press ends now.
     func cardResignedKey() {
         if activeKey == nil { report(false, from: selectedKey) }
@@ -253,7 +256,7 @@ final class HotKey {
 
 /// macOS's "Press 🌐 key to" setting. Must be "Do Nothing", or every fn press also opens emoji etc.
 enum FnKeySetting {
-    /// nil when the sandbox doesn't let us read it.
+    /// nil when it was never changed (fn then opens emoji or switches the language), or can't be read.
     static var isDoNothing: Bool? {
         guard let v = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int else { return nil }
         return v == 0

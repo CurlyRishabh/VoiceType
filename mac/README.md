@@ -66,8 +66,8 @@ In Settings → Speech model, use **Change…** to import a different model or *
   button. (Want a small sliver there when idle too? Settings → Advanced → *Show the flow bar when idle*.)
 * The **VoiceType window** (menu bar → *Open VoiceType…*) has a sidebar: **Home** (status and your
   week), **Meetings** (see [Meeting transcription](#meeting-transcription)), **Dictionary**,
-  **History** (search and re-copy what you said), **Scratchpad** (quick notes you can dictate into;
-  menu bar → *New Scratchpad note*), and under *Writing*, **Snippets** and **Styles**. The **☰**
+  **Scratchpad** (quick notes you can dictate into; menu bar → *New Scratchpad note*), **History**
+  (search and re-copy what you said), and under *Writing*, **Snippets** and **Styles**. The **☰**
   button or **⌃⌘S** hides the sidebar, and VoiceType remembers that. The gear, or **⌘,**, opens
   **Settings**.
 * **Snippets**: say a short cue ("my calendar link") and the saved text is typed instead, exactly

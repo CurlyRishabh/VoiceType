@@ -83,6 +83,13 @@ struct FirstRunTests {
         #expect(card.detail(heard: true, handsFree: true) == "Pause to see your words. Your voice stays on this Mac.")
     }
 
+    @Test func cardSaysWhyItWaitsForTheMicrophone() {
+        for s in Self.all where s.card == .dictate {
+            let line = s.detail(heard: false, handsFree: false)
+            #expect((line == "Allow the microphone to start. Your voice stays on this Mac.") == (s.microphone == .notAsked))
+        }
+    }
+
     @Test func otherStatesSayWhatToDo() {
         for listening in [false, true] {
             #expect(FirstRun.Card.moveToApplications.title(key: .fn, listening: listening) == "VoiceType is running from the disk image.")
@@ -155,11 +162,11 @@ struct FirstRunTests {
 
     @Test func cardOpensOnceWhenAnUpdateLosesAPermission() {
         func opens(_ complete: Bool, _ lost: Bool, _ last: String?) -> Bool {
-            FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: "2", lastShownFor: last)
+            FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: "2", lastBuild: last)
         }
         #expect(opens(true, true, nil))
         #expect(opens(true, true, "1"))
-        #expect(!opens(true, true, "2"))  // said already: not at every launch
+        #expect(!opens(true, true, "2"))  // no update: switched off on purpose, or said already
         #expect(!opens(true, false, nil)) // nothing lost
         #expect(!opens(false, true, nil)) // first run opens by itself
     }

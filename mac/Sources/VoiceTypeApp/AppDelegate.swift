@@ -160,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         applyTrigger()
         dictation.warmUp()
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Permissions.remember(finishedSetup: false) // allowed in System Settings a moment ago
             self?.refreshTrigger()
         }
 
@@ -167,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
             guard let self, self.cardWindow?.isKeyWindow == true,
                   // A press the card took keeps its release, whatever the card shows by then.
-                  self.dictation.isRecordingOnCard || (!self.cardModel.pasteSteps && self.firstRun.card == .dictate) else { return event }
+                  self.keys.cardHoldsPress || self.dictation.isRecordingOnCard || (!self.cardModel.pasteSteps && self.firstRun.card == .dictate) else { return event }
             return self.keys.cardEvent(event)
         }
 
@@ -176,12 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let complete = firstRun.complete
         Permissions.remember(finishedSetup: complete)
         let lost = Permissions.isLost(.accessibility) || Permissions.isLost(.inputMonitoring)
+        let lastBuild = UserDefaults.standard.string(forKey: Key.lastBuild)
+        UserDefaults.standard.set(ModelStore.buildStamp, forKey: Key.lastBuild)
         if firstRun.opensAtLaunch {
             showCard()
-        } else if FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: ModelStore.buildStamp,
-                                            lastShownFor: UserDefaults.standard.string(forKey: Key.lostPermissionShown)) {
+        } else if FirstRun.opensAfterUpdate(complete: complete, permissionLost: lost, build: ModelStore.buildStamp, lastBuild: lastBuild) {
             Diagnostics.log("a permission from before this build is off: showing the card")
-            UserDefaults.standard.set(ModelStore.buildStamp, forKey: Key.lostPermissionShown)
             showCard()
         }
     }

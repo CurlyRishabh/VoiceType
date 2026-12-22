@@ -76,9 +76,8 @@ public struct ModelRoots: Sendable {
 
     private var marker: URL { dir(.whisper).appendingPathComponent(".seeded-from-bundle") }
     private func matchingSeed(_ file: URL) -> Seed? {
-        guard let data = try? Data(contentsOf: marker), let seed = try? JSONDecoder().decode(Seed.self, from: data),
-              seed == (try? Seed(file, build: seed.build)) else { return nil }
-        return seed
+        guard let data = try? Data(contentsOf: marker), let seeds = try? JSONDecoder().decode([Seed].self, from: data) else { return nil }
+        return seeds.first { $0 == (try? Seed(file, build: $0.build)) }
     }
 
     public func isBuiltIn(_ slot: ModelSlot) -> Bool {
@@ -92,29 +91,35 @@ public struct ModelRoots: Sendable {
     }
 
     /// A clone on the same APFS volume. Never replace a user model, even after a failed marker write.
-    /// Safe to interrupt at any step: the bundled model works meanwhile, and the next launch starts over.
-    public func seedWhisper(build: String, bundlePath: String, volumeIsReadOnly: (String) -> Bool = volumeIsReadOnly) throws {
+    /// Safe to interrupt at any step: a model that was there stays usable (Lite has no other), and the
+    /// next launch of the full app starts over. `publish` puts the finished copy in place in one step.
+    public func seedWhisper(build: String, bundlePath: String, volumeIsReadOnly: (String) -> Bool = volumeIsReadOnly,
+                            publish: (URL, URL) throws -> Void = ModelRoots.rename) throws {
         let fm = FileManager.default
         guard !Self.temporaryLocation(bundlePath, volumeIsReadOnly: volumeIsReadOnly), fm.isWritableFile(atPath: user.path), let source = bundledWhisper else { return }
         let folder = dir(.whisper)
         let target = folder.appendingPathComponent(source.lastPathComponent)
         let existing = ModelLayout.files(folder).filter { ModelLayout.accepts(.whisper, $0.lastPathComponent) }
-        if let current = existing.first {
-            guard existing.count == 1, let seed = matchingSeed(current), seed.build != build else { return }
-        }
+        let seeds = existing.compactMap(matchingSeed)
+        guard seeds.count == existing.count, !seeds.contains(where: { $0.build == build }) else { return }
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Copied before anything is removed: a full disk leaves the old model in place. One fixed name,
-        // so a copy that a quit cut short is replaced, not left behind.
+        // One fixed name, so a copy that a quit cut short is replaced, not left behind.
         let staged = folder.appendingPathComponent(".seeding")
         if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
         do { try fm.copyItem(at: source, to: staged) } catch {
             try? fm.removeItem(at: staged)
             throw error
         }
-        if let current = existing.first { try fm.removeItem(at: current) }
-        // The marker first (a rename keeps the file's identity): a model without one counts as the user's own.
-        try JSONEncoder().encode(Seed(staged, as: target.lastPathComponent, build: build)).write(to: marker, options: .atomic)
-        try fm.moveItem(at: staged, to: target)
+        // The marker first, for the old and the new model (a rename keeps a file's identity): whichever
+        // is there after a quit is known as built in. A model without a marker counts as the user's own.
+        try JSONEncoder().encode([Seed(staged, as: target.lastPathComponent, build: build)] + seeds).write(to: marker, options: .atomic)
+        try publish(staged, target)
+        for old in existing where old.lastPathComponent != target.lastPathComponent { try fm.removeItem(at: old) }
+    }
+
+    /// Replaces the target if there is one, in one step: at no moment is there no file.
+    public static func rename(_ file: URL, to target: URL) throws {
+        guard Darwin.rename(file.path, target.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// Stage alongside the destination. A failed copy must not destroy the installed model.

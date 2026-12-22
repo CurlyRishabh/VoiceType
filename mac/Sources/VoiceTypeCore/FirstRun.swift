@@ -40,16 +40,21 @@ public struct FirstRun: Equatable, Sendable {
     /// The only thing the card asks for by itself.
     public var asksMicrophone: Bool { card == .dictate && microphone == .notAsked }
 
+    /// The line under the title. While macOS asks for the microphone, it says why nothing else works yet.
+    public func detail(heard: Bool, handsFree: Bool) -> String? {
+        asksMicrophone ? "Allow the microphone to start. Your voice stays on this Mac." : card.detail(heard: heard, handsFree: handsFree)
+    }
+
     /// Only until first run is complete. A model or microphone that goes missing later shows in the
     /// menu bar and in the notice when dictating: a card at every launch was a loop on a Mac whose
     /// organisation blocks the microphone.
     public var opensAtLaunch: Bool { !complete }
 
     /// Without a Developer ID, macOS can take an updated VoiceType for another app and forget what it
-    /// allowed: the key goes quiet with nothing on screen. The card then opens once per build, not at
-    /// every launch, because the user may have switched the permission off on purpose.
-    public static func opensAfterUpdate(complete: Bool, permissionLost: Bool, build: String, lastShownFor: String?) -> Bool {
-        complete && permissionLost && build != lastShownFor
+    /// allowed: the key goes quiet with nothing on screen. The card then opens at the first launch of
+    /// the new build only. A permission that goes off without an update was switched off on purpose.
+    public static func opensAfterUpdate(complete: Bool, permissionLost: Bool, build: String, lastBuild: String?) -> Bool {
+        complete && permissionLost && build != lastBuild
     }
 
     /// The first words complete first run by themselves.
