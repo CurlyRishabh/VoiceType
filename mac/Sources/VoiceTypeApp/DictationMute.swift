@@ -331,7 +331,9 @@ final class DictationMute {
     }
 
     /// The app's own mic button: its windows on this Space and its main window first, then all others
-    /// (a call in its own window and Space while you dictate in a full-screen app). `gen` nil: never cut short.
+    /// (a call in its own window and Space while you dictate in a full-screen app). A lone "Mute" in a
+    /// window that isn't titled like a call can be a video's: a call window's button goes before it.
+    /// `gen` nil: never cut short.
     private func micButton(pid: pid_t, gen: Int?) -> (element: AXUIElement, state: CallMicButton.State)? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
@@ -340,15 +342,19 @@ final class DictationMute {
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         Self.lastRead = (0, 0)
         let here = CallWindows.listed(app)
-        if let found = Self.search(here, deadline: ProcessInfo.processInfo.systemUptime + Self.budget) { return found }
+        let near = Self.search(here, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
+        if let near, near.inCall { return (near.element, near.state) }
         guard gen.map(isCurrent) ?? true else { return nil }
+        guard CallWindows.hasMore(pid: pid, than: here.count) else { return near.map { ($0.element, $0.state) } }
         let others = elsewhere[pid, default: .init()].windows(pid: pid).filter { w in !here.contains { CFEqual($0, w) } }
-        return Self.search(others, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
+        let far = Self.search(others, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
+        return (far?.inCall == true ? far : near ?? far).map { ($0.element, $0.state) }
     }
 
     /// Call-titled windows first, each read breadth-first in full (within the time): the window's
-    /// one mic button. Two in one window (a video's "Mute", a participant row) and none is pressed.
-    private static func search(_ windows: [AXUIElement], deadline: TimeInterval) -> (element: AXUIElement, state: CallMicButton.State)? {
+    /// one mic button, and whether that window is titled like a call. Two in one window (a video's
+    /// "Mute", a participant row) and none is pressed.
+    private static func search(_ windows: [AXUIElement], deadline: TimeInterval) -> (element: AXUIElement, state: CallMicButton.State, inCall: Bool)? {
         var read = 0
         defer { lastRead = (lastRead.windows + windows.count, lastRead.elements + read) }
         for window in CallWindows.callFirst(windows) {
@@ -369,7 +375,7 @@ final class DictationMute {
                 note("two mute buttons in one window: none pressed")
                 return nil
             }
-            if let one = found.first { return one }
+            if let one = found.first { return (one.element, one.state, CallWindows.isCallTitle(CallWindows.title(window))) }
             guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         }
         return nil

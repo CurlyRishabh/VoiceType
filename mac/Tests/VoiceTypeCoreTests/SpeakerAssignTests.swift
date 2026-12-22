@@ -69,6 +69,28 @@ import Testing
         // One person in all of them (a huddle with one other person): one voice.
         let one = SpeakerAssign.joined(Array(segs[0..<3]), prints: [1: [1, 0.1, 0], 2: [1, 0.4, 0], 3: [0.9, 0.3, 0]])
         #expect(one.speakers == 1)
+        #expect(one.segments.map(\.voice) == [1, 1, 1])
+        // A line whose voice could not be told is not given to the one voice that could.
+        let rest = SpeakerAssign.joined(Array(segs[0..<3]), prints: [1: [1, 0.1, 0], 2: [1, 0.4, 0]])
+        #expect(rest.speakers == 1)
+        #expect(rest.segments.map(\.voice) == [1, 1, nil])
+    }
+
+    /// The joined print is the average by seconds, however many joins it took: the last voice here is
+    /// a hair under the bar.
+    @Test func joinedPrintsKeepTheirWeight() {
+        func at(_ degrees: Float) -> [Float] { [cos(degrees * .pi / 180), sin(degrees * .pi / 180)] }
+        let r = SpeakerAssign.joined([v(0, 20, 1), v(20, 60, 2), v(60, 90, 3), v(90, 110, 4)], prints: [1: at(-2), 2: at(29), 3: at(56), 4: at(88)])
+        #expect(r.segments.map(\.voice) == [1, 1, 1, 2])
+    }
+
+    /// A print of zeros or of numbers that aren't (silence, a model hiccup) is no print.
+    @Test func brokenPrintsAreIgnored() {
+        for bad in [[0, 0], [.nan, 0], [.infinity, 1]] as [[Float]] {
+            let r = SpeakerAssign.joined([v(0, 20, 1), v(20, 40, 2)], prints: [1: [1, 0], 2: bad])
+            #expect(r.segments.map(\.voice) == [1, nil])
+            #expect(VoiceLibrary.mean([(bad, 3)]).isEmpty)
+        }
     }
 
     /// A second or two of a voice gives a rough print: it goes to the voice it is most like. One like

@@ -359,8 +359,9 @@ enum MeetingSpeakers {
                 (labelled, count) = SpeakerAssign.joined(labelled, prints: voicePrints(labelled, reader: reader, printer: printer, short: true))
             }
         }
-        // One other person: still a voice (1), so it can be named and remembered.
-        if count == 1 {
+        // One other person: still a voice (1), so it can be named and remembered. (Joined voices keep
+        // theirs: a line whose voice could not be told stays "Others".)
+        if count == 1, !labelled.contains(where: { $0.voice != nil }) {
             for i in labelled.indices where labelled[i].channel == .others { labelled[i].voice = 1 }
         }
         // Names: the call app's screen first (it knows who is talking). Voices the screen gives the same
@@ -410,7 +411,11 @@ enum MeetingSpeakers {
                 parts.append((p, s.end - s.start))
                 total += s.end - s.start
             }
-            if parts.isEmpty, short, let p = printer.print(segs.flatMap { reader.read(Int($0.start * sr)..<Int($0.end * sr)) }) { parts = [(p, 1)] }
+            if parts.isEmpty, short {
+                var audio: [Float] = []
+                for s in segs where s.end > s.start && audio.count < 45 * sampleRate { audio += reader.read(Int(s.start * sr)..<Int(s.end * sr)) }
+                if let p = printer.print(audio) { parts = [(p, 1)] }
+            }
             let mean = VoiceLibrary.mean(parts)
             if !mean.isEmpty { out[v] = mean }
         }

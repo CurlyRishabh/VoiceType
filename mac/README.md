@@ -116,7 +116,7 @@ afterwards.
 * **Two channels.** Your microphone is **Me**; the sound of every other app (a Core
   Audio process tap on all output except VoiceType's own) is **Others**.
 * **The others told apart.** After *Stop*, two small bundled models tell the voices in the Others
-  channel apart (Speaker 1, Speaker 2…; rename one and its voice is remembered). Those models split
+  channel apart (Speaker 1, Speaker 2…; rename one and, with *Remember voices* on, its voice is known in the next meeting). Those models split
   a person into many on a real call, so voices whose prints are alike are joined: six recorded
   4-person meetings (AMI corpus, 14 to 25 minutes) went from 28–70 voices to 3–5, and the speech
   under the right voice from 34–65 % to 82–98 %. In Teams and Slack the names on the call window

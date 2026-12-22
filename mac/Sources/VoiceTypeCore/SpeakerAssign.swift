@@ -59,7 +59,7 @@ public enum SpeakerAssign {
     /// Voices are numbered 1, 2… in order of first appearance. With fewer than two voices nothing is
     /// labelled (it stays "Others"). Returns the segments and how many voices were found.
     public static func assign(_ segments: [TranscriptSegment], turns: [SpeakerTurn]) -> (segments: [TranscriptSegment], speakers: Int) {
-        numbered(segments, segments.map { s in
+        let (out, count) = numbered(segments, segments.map { s in
             guard s.channel == .others else { return nil }
             var best: (Int, Double)?
             for t in turns {
@@ -72,16 +72,17 @@ public enum SpeakerAssign {
             guard let near, min(abs(near.start - s.end), abs(s.start - near.end)) <= 2 else { return nil }
             return near.speaker
         })
+        return (count < 2 ? out.map { var s = $0; s.voice = nil; return s } : out, count)
     }
 
-    /// The voices numbered 1, 2… by first appearance; none when there are fewer than two.
+    /// The voices numbered 1, 2… by first appearance.
     private static func numbered(_ segments: [TranscriptSegment], _ raw: [Int?]) -> (segments: [TranscriptSegment], speakers: Int) {
         var order: [Int: Int] = [:]
         for i in segments.indices.sorted(by: { segments[$0].start < segments[$1].start }) {
             if let r = raw[i], order[r] == nil { order[r] = order.count + 1 }
         }
         var out = segments
-        for i in out.indices { out[i].voice = order.count < 2 ? nil : raw[i].flatMap { order[$0] } }
+        for i in out.indices { out[i].voice = raw[i].flatMap { order[$0] } }
         return (out, order.count)
     }
 
@@ -101,8 +102,13 @@ public enum SpeakerAssign {
     public static func joined(_ segments: [TranscriptSegment], prints: [Int: [Float]]) -> (segments: [TranscriptSegment], speakers: Int) {
         var seconds: [Int: Double] = [:]
         for s in segments { if let v = s.voice { seconds[v, default: 0] += s.end - s.start } }
-        var groups = prints.keys.sorted().filter { !prints[$0]!.isEmpty && seconds[$0] != nil }
-            .map { (print: VoiceLibrary.normalized(prints[$0]!), seconds: seconds[$0]!, voices: [$0]) }
+        // `sum`: the prints added up, each by its seconds; `print`: that, at length 1, to compare.
+        typealias Group = (sum: [Float], print: [Float], seconds: Double, voices: [Int])
+        var groups: [Group] = prints.keys.sorted().compactMap { v in
+            let print = VoiceLibrary.mean([(prints[v]!, 1)])
+            guard let s = seconds[v], !print.isEmpty else { return nil }
+            return (print.map { $0 * Float(s) }, print, s, [v])
+        }
         guard !groups.isEmpty else { return numbered(segments, segments.map(\.voice)) }
         var alike = groups.map { g in groups.map { VoiceLibrary.dot(g.print, $0.print) } }
         while true {
@@ -110,7 +116,8 @@ public enum SpeakerAssign {
             for i in groups.indices { for j in groups.indices where j > i && alike[i][j] > best.score { best = (alike[i][j], i, j) } }
             guard best.i >= 0 else { break }
             let a = groups[best.i], b = groups.remove(at: best.j)
-            groups[best.i] = (VoiceLibrary.mean([(a.print, a.seconds), (b.print, b.seconds)]), a.seconds + b.seconds, a.voices + b.voices)
+            let sum = zip(a.sum, b.sum).map { $0 + $1 }
+            groups[best.i] = (sum, VoiceLibrary.normalized(sum), a.seconds + b.seconds, a.voices + b.voices)
             alike.remove(at: best.j)
             for i in alike.indices { alike[i].remove(at: best.j) }
             for i in groups.indices {

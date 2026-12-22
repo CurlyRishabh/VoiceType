@@ -115,7 +115,7 @@ final class CallScreenWatcher {
             let now = ProcessInfo.processInfo.systemUptime
             if let cached = offSpace[pid], now - cached.at < Self.offSpaceEvery {} else {
                 var search = offSpace[pid]?.search ?? .init()
-                let windows = search.windows(pid: pid, budget: min(0.1, deadline - now))
+                let windows = CallWindows.hasMore(pid: pid, than: here.count) ? search.windows(pid: pid, budget: min(0.1, deadline - now)) : []
                 offSpace[pid] = (now, search, windows)
             }
             let elsewhere = (offSpace[pid]?.windows ?? []).filter { w in !here.contains { CFEqual($0, w) } }

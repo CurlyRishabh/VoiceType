@@ -137,6 +137,7 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
     }
 
     /// The average of several prints of one speaker (each weighted by its seconds), normalised.
+    /// Empty when there is nothing to go by (no prints, all zeros, or numbers that aren't).
     public static func mean(_ vectors: [(vector: [Float], weight: Double)]) -> [Float] {
         guard let dim = vectors.first?.vector.count, dim > 0 else { return [] }
         var sum = [Float](repeating: 0, count: dim)
@@ -144,7 +145,8 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
             let nv = normalized(v)
             for i in 0..<dim { sum[i] += nv[i] * Float(w) }
         }
-        return normalized(sum)
+        let size = dot(sum, sum)
+        return size > 0 && size.isFinite ? normalized(sum) : []
     }
 }
 
