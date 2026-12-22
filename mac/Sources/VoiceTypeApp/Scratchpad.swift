@@ -24,36 +24,22 @@ final class ScratchpadStore: ObservableObject {
     /// Bumped to put the cursor in the open note (a new note, or opened from the menu bar).
     @Published var focusRequest = 0
 
-    private let file: URL
+    private let list = SavedList(file: ProtectedData.file("scratchpad.json"), newest: \Note.modified, log: { Diagnostics.log($0) })
     private var pendingSave: DispatchWorkItem?
-    /// The file was there but unreadable and couldn't be set aside: never saved over.
-    private var readOnly = false
+    /// False until the Mac is unlocked: nothing is saved over what couldn't be read yet.
+    private var loaded = false
     /// Changed since the last save (a second copy of the app that quits at once writes nothing).
     private var dirty = false
     private var saveFailed = false
     /// Saving failed (or can't be done): shown to the user once.
     var onSaveFailed: (() -> Void)?
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("VoiceType")
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        file = base.appendingPathComponent("scratchpad.json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let copy = file.deletingLastPathComponent().appendingPathComponent("scratchpad-unreadable-\(stamp).json")
-        if let data = try? Data(contentsOf: file), let (loaded, dropped) = SafeJSON.decodeArray(Note.self, from: data) {
-            notes = loaded.sorted { $0.modified > $1.modified }
-            if dropped > 0 {
-                // Keep the original beside it, then save the readable notes.
-                if (try? FileManager.default.copyItem(at: file, to: copy)) != nil { dirty = true } else { readOnly = true }
-                Diagnostics.log("scratchpad: \(dropped) unreadable notes skipped; \(readOnly ? "not saving over the file" : "original kept as \(copy.lastPathComponent)")")
-            }
-        } else {
-            // Keep what's there; start afresh beside it rather than saving over it.
-            if (try? FileManager.default.moveItem(at: file, to: copy)) == nil { readOnly = true }
-            Diagnostics.log("scratchpad: scratchpad.json unreadable; \(readOnly ? "left alone, not saving" : "moved to \(copy.lastPathComponent)")")
-        }
-        selected = notes.first?.id
+    func load() {
+        guard !loaded else { return }
+        loaded = true
+        notes += list.load()
+        selected = selected ?? notes.first?.id
+        saveNow() // what was typed before
     }
 
     var current: Note? { notes.first { $0.id == selected } }
@@ -106,11 +92,14 @@ final class ScratchpadStore: ObservableObject {
         pendingSave?.cancel()
         pendingSave = nil
         guard dirty else { return }
-        guard !readOnly else { return reportFailure() }
+        guard loaded else {
+            if ProtectedData.isReadable { load() } // it saves these too
+            return
+        }
         // Empty notes aren't kept.
         let keep = notes.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         do {
-            try JSONEncoder().encode(keep).write(to: file, options: [.atomic, .completeFileProtection])
+            try list.save(keep)
             dirty = false
             saveFailed = false
         } catch {
