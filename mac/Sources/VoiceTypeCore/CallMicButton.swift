@@ -65,7 +65,23 @@ public enum CallMicButton {
     // Not bare "audio": "Mute audio" is also a video player's button.
     private static let objects: Set<String> = ["", "mic", "microphone", "my audio", "my mic", "my microphone", "yourself"]
 
-    static func state(of label: String) -> State? {
+    /// The label names the microphone ("Mute mic", "Unmute my audio", "Turn off microphone"), so it
+    /// can't be a video's: those say only "Mute".
+    public static func namesMic(_ label: String) -> Bool {
+        state(of: label) != nil && !["mute", "unmute"].contains(plain(label))
+    }
+
+    private static let leaveLabels: Set<String> = [
+        "leave", "leave huddle", "leave call", "leave meeting", "leave the call", "leave the huddle", "leave the meeting",
+        "end", "end call", "end meeting", "hang up", "disconnect",
+    ]
+
+    /// The button that leaves the call ("Leave huddle", "Leave (⌘+Shift+H)", "End call"): the window
+    /// it is in is the call's. Not "Leave channel" or "End date".
+    public static func leavesCall(_ label: String) -> Bool { leaveLabels.contains(plain(label)) }
+
+    /// The label in lower case, without a shortcut hint at the end.
+    private static func plain(_ label: String) -> String {
         var l = label.lowercased()
         // Shortcut hints: "Mute mic (⌘+Shift+M)", "Mute, ⌘⇧Space", "Unmute – Ctrl+Shift+Space", "Mute - Cmd+D".
         // Only those are cut: "Mute (all)" or "Mute, Priya" stay whole, so they never match.
@@ -74,7 +90,11 @@ public enum CallMicButton {
             if isShortcutHint(l[r.upperBound...]) { l = String(l[..<r.lowerBound]) }
             break
         }
-        l = l.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return l.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+    }
+
+    static func state(of label: String) -> State? {
+        let l = plain(label)
         for (verb, state) in verbs where l.hasPrefix(verb) {
             let rest = l.dropFirst(verb.count)
             // "muted" or "mutes" is a status line, not the button.

@@ -30,6 +30,22 @@ struct CallMicButtonTests {
         #expect(CallMicButton.state(["Microphone muted", "Mute"]) == nil)
     }
 
+    /// What tells the call's own button from a video's "Mute".
+    @Test func knowsTheCallsWindow() {
+        for label in ["Mute mic (⌘+Shift+M)", "Unmute my audio", "Turn off microphone (⌘ + d)", "Mute yourself"] {
+            #expect(CallMicButton.namesMic(label), "\(label)")
+        }
+        for label in ["Mute", "Unmute", "Mute, ⌘⇧Space", "Mute Priya", "Microphone settings", "Muted"] {
+            #expect(!CallMicButton.namesMic(label), "\(label)")
+        }
+        for label in ["Leave", "Leave huddle", "Leave Huddle, ⌘⇧H", "Leave (⌘+Shift+H)", "End call", "End", "Hang up", "Disconnect"] {
+            #expect(CallMicButton.leavesCall(label), "\(label)")
+        }
+        for label in ["Leave channel", "Leave workspace", "Leave #general", "End date", "Calendar", "Ended", ""] {
+            #expect(!CallMicButton.leavesCall(label), "\(label)")
+        }
+    }
+
     @Test func leavesOtherButtonsAlone() {
         for label in ["Mute all", "Mute notifications", "Mute Priya", "Mute channel", "Muted", "Mutes the mic",
                       "Turn off", "Turn off camera", "Turn on captions", "Mic", "Microphone settings", "Unmute video", "",

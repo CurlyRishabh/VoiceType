@@ -17,17 +17,6 @@ enum CallWindows {
         return out
     }
 
-    /// Whether the app has more windows, on any Space, than `listed`: only then is the search below
-    /// worth its time. From the window server's list, by size: menu bar strips and tooltips don't count.
-    static func hasMore(pid: pid_t, than listed: Int) -> Bool {
-        let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let count = all.filter { w in
-            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, let b = w[kCGWindowBounds as String] as? [String: Double] else { return false }
-            return (b["Width"] ?? 0) > 60 && (b["Height"] ?? 0) > 60
-        }.count
-        return count == 0 || count > listed // 0: the list can't be read
-    }
-
     /// An app's windows on any Space (a huddle or call in its own window), through the system's
     /// private remote-token call, by element id, as window switchers (AltTab) do. Looked up at run
     /// time, so a macOS without it only loses this.

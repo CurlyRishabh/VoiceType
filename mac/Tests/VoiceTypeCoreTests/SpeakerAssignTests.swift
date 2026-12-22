@@ -90,6 +90,7 @@ import Testing
             let r = SpeakerAssign.joined([v(0, 20, 1), v(20, 40, 2)], prints: [1: [1, 0], 2: bad])
             #expect(r.segments.map(\.voice) == [1, nil])
             #expect(VoiceLibrary.mean([(bad, 3)]).isEmpty)
+            #expect(VoiceLibrary.mean([(bad, 3), ([0, 2], 1)]) == [0, 1]) // the good one still counts
         }
     }
 

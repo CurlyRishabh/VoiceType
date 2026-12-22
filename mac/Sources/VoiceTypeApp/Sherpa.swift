@@ -413,7 +413,10 @@ enum MeetingSpeakers {
             }
             if parts.isEmpty, short {
                 var audio: [Float] = []
-                for s in segs where s.end > s.start && audio.count < 45 * sampleRate { audio += reader.read(Int(s.start * sr)..<Int(s.end * sr)) }
+                for s in segs where s.end > s.start && audio.count < 45 * sampleRate {
+                    let from = Int(s.start * sr)
+                    audio += reader.read(from..<min(Int(s.end * sr), from + 45 * sampleRate - audio.count))
+                }
                 if let p = printer.print(audio) { parts = [(p, 1)] }
             }
             let mean = VoiceLibrary.mean(parts)

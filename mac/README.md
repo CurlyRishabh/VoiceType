@@ -85,7 +85,8 @@ In Settings → Speech model, use **Change…** to import a different model or *
   * *Mute my mic in calls while dictating*: in a Teams, Slack, Zoom or FaceTime call, VoiceType
     presses the app's own mute button (through Accessibility) and presses it again when you stop,
     so the call doesn't hear what you dictate. Already muted, or unmuted yourself meanwhile: left
-    as it is. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
+    as it is. When it can't tell the call's button from a video's *Mute*, it says so and asks you
+    to check. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
     once the recording is kept (a hold or hands-free).
 * No fn key (most external keyboards)? Settings → Dictation key → **Right ⌥**, or **⌥ Space**
   (⌥ Space needs no Input Monitoring permission).
