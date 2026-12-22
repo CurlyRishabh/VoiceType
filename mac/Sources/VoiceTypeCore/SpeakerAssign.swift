@@ -39,6 +39,20 @@ public enum SpeakerAssign {
         /// Seconds of audio the diarizer gets.
         public var length: Double { ranges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
 
+        /// The joined timeline in `count` parts of about the same length (seconds), cut between two
+        /// stretches of speech when there is a gap within `slack` of the even cut.
+        public func parts(_ count: Int, slack: Double = 30) -> [Range<Double>] {
+            var ends: [Double] = []
+            for r in ranges { ends.append((ends.last ?? 0) + r.upperBound - r.lowerBound) }
+            guard let total = ends.last, total > 0 else { return [] }
+            var cuts = [0.0]
+            for k in 1..<max(count, 1) {
+                let even = total * Double(k) / Double(count), near = ends.min { abs($0 - even) < abs($1 - even) }!
+                cuts.append(max(cuts.last!, abs(near - even) <= slack ? near : even))
+            }
+            return zip(cuts, cuts.dropFirst() + [total]).filter { $0 < $1 }.map { $0..<$1 }
+        }
+
         /// Turns on the joined timeline → original time (a turn that spans a join is split there).
         public func original(_ turns: [SpeakerTurn]) -> [SpeakerTurn] {
             var out: [SpeakerTurn] = []
@@ -88,6 +102,11 @@ public enum SpeakerAssign {
 
     /// Two voices this alike (cosine of their prints) are one person: the bar for a remembered voice.
     static let sameVoice = VoiceLibrary.threshold
+    /// Two voices both heard for this long have good prints: one person's are closer than `sameVoice`
+    /// asks (a call where two people at 0.57 became one). Six recorded meetings: 92.3% of the speech
+    /// under the right person with one bar, 93.8% with two; that call 77% and 99%.
+    static let longSeconds = 20.0
+    static let sameLongVoice: Float = 0.70
     /// A voice heard for less than this (or 2% of the others' speech) goes to the voice it is most
     /// like, if at all like one: a second or two gives a rough print.
     static let briefSeconds = 8.0, briefShare = 0.02
@@ -99,25 +118,30 @@ public enum SpeakerAssign {
     /// recorded meetings of 4 people gave 28 to 70 voices, with 34 to 65% of the speech under the
     /// right one; joined, 3 to 5 voices and 81 to 98%. `prints`: a voice print per voice; the closest
     /// two are joined first, their print the average by seconds. A voice without a print stays "Others".
-    public static func joined(_ segments: [TranscriptSegment], prints: [Int: [Float]]) -> (segments: [TranscriptSegment], speakers: Int) {
+    /// `names`: the voices the call app's screen named; two with different names are never joined.
+    public static func joined(_ segments: [TranscriptSegment], prints: [Int: [Float]], names: [Int: String] = [:]) -> (segments: [TranscriptSegment], speakers: Int) {
         var seconds: [Int: Double] = [:]
         for s in segments { if let v = s.voice { seconds[v, default: 0] += s.end - s.start } }
         // `sum`: the prints added up, each by its seconds; `print`: that, at length 1, to compare.
-        typealias Group = (sum: [Float], print: [Float], seconds: Double, voices: [Int])
+        typealias Group = (sum: [Float], print: [Float], seconds: Double, voices: [Int], name: String?)
         var groups: [Group] = prints.keys.sorted().compactMap { v in
             let print = VoiceLibrary.mean([(prints[v]!, 1)])
             guard let s = seconds[v], !print.isEmpty else { return nil }
-            return (print.map { $0 * Float(s) }, print, s, [v])
+            return (print.map { $0 * Float(s) }, print, s, [v], names[v]?.lowercased())
         }
         guard !groups.isEmpty else { return numbered(segments, segments.map(\.voice)) }
+        func apart(_ a: Group, _ b: Group) -> Bool { a.name != nil && b.name != nil && a.name != b.name }
         var alike = groups.map { g in groups.map { VoiceLibrary.dot(g.print, $0.print) } }
         while true {
             var best = (score: sameVoice, i: -1, j: -1)
-            for i in groups.indices { for j in groups.indices where j > i && alike[i][j] > best.score { best = (alike[i][j], i, j) } }
+            for i in groups.indices { for j in groups.indices where j > i && alike[i][j] > best.score {
+                let bothLong = min(groups[i].seconds, groups[j].seconds) >= longSeconds
+                if !(bothLong && alike[i][j] <= sameLongVoice), !apart(groups[i], groups[j]) { best = (alike[i][j], i, j) }
+            } }
             guard best.i >= 0 else { break }
             let a = groups[best.i], b = groups.remove(at: best.j)
             let sum = zip(a.sum, b.sum).map { $0 + $1 }
-            groups[best.i] = (sum, VoiceLibrary.normalized(sum), a.seconds + b.seconds, a.voices + b.voices)
+            groups[best.i] = (sum, VoiceLibrary.normalized(sum), a.seconds + b.seconds, a.voices + b.voices, a.name ?? b.name)
             alike.remove(at: best.j)
             for i in alike.indices { alike[i].remove(at: best.j) }
             for i in groups.indices {
@@ -130,7 +154,8 @@ public enum SpeakerAssign {
         var person: [Int: Int] = [:]
         for g in groups {
             var id: Int? = g.voices[0]
-            if g.seconds < brief, let near = main.max(by: { VoiceLibrary.dot(g.print, $0.print) < VoiceLibrary.dot(g.print, $1.print) }) {
+            // One the screen named is somebody: its name must not end up on the long voice it is a little like.
+            if g.seconds < brief, g.name == nil, let near = main.max(by: { VoiceLibrary.dot(g.print, $0.print) < VoiceLibrary.dot(g.print, $1.print) }) {
                 id = VoiceLibrary.dot(g.print, near.print) >= somewhatAlike ? near.voices[0] : g.seconds >= ownVoiceSeconds ? id : nil
             }
             for v in g.voices { person[v] = id }

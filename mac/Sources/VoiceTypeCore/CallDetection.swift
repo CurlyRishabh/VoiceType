@@ -9,6 +9,8 @@ public enum CallApps {
         public let meetingTitle: String
         /// A browser: a call in a web page (Google Meet, Teams on the web…).
         public let isBrowser: Bool
+        /// Muting yourself may close the microphone, so a closed one says less (Slack does; a web page may).
+        public var closesMicOnMute: Bool { isBrowser || name == "Slack" }
     }
 
     static let known: [(prefix: String, app: App)] = [
@@ -39,43 +41,64 @@ public enum CallApps {
     }
 }
 
-/// When a call starts and ends, from snapshots of which call apps are using the microphone. A call
-/// "starts" once an app has held the mic for `startAfter` seconds (a voice message or a quick
-/// dictation in Slack doesn't count) and "ends" once no call app has used it for `endAfter` seconds
-/// (muting doesn't release the mic in most apps, and a short drop while switching devices isn't an end).
+/// When a call starts and ends, from snapshots of which call apps use the microphone and play sound.
+/// A call "starts" once an app has held the mic for `startAfter` seconds (a voice message or a quick
+/// dictation in Slack doesn't count). It "ends" when that app has neither the mic nor sound any more:
+/// call apps keep both open for the whole call, so a few seconds are enough (a device switch drops both
+/// for a moment). With only the mic closed you may just be muted: that takes `endAfter` seconds, and
+/// the event says it isn't sure; when that app then lets go of the sound too, the end comes again,
+/// sure. Another app's call never keeps this one going.
 public struct CallWatch: Sendable {
-    public enum Event: Equatable, Sendable { case started(CallApps.App), ended(CallApps.App) }
+    public enum Event: Equatable, Sendable {
+        case started(CallApps.App)
+        /// `sure`: the app has let go of the mic and of the sound, so nobody can be talking any more.
+        case ended(CallApps.App, sure: Bool)
+    }
 
     public var startAfter: Double
     public var endAfter: Double
+    /// Without mic and sound; the longer one for apps that close the mic on mute (muted and alone, or
+    /// everybody silent, can look like this for a while).
+    public var goneAfter: Double
+    public var goneAfterIfMuted: Double
     private var since: [String: Double] = [:]
-    private var lastSeen: Double?
+    private var lastMic = 0.0, lastUse = 0.0
     public private(set) var active: CallApps.App?
+    /// The call that ended without being sure, until it is or a call starts.
+    private var fading: CallApps.App?
 
-    public init(startAfter: Double = 6, endAfter: Double = 20) {
+    public init(startAfter: Double = 6, endAfter: Double = 20, goneAfter: Double = 6, goneAfterIfMuted: Double = 12) {
         self.startAfter = startAfter
         self.endAfter = endAfter
+        self.goneAfter = goneAfter
+        self.goneAfterIfMuted = goneAfterIfMuted
     }
 
-    /// `apps`: call apps with input running now; `now`: seconds on any monotonic clock.
-    public mutating func feed(_ apps: [CallApps.App], now: Double) -> Event? {
-        let names = Set(apps.map(\.name))
+    /// `mic`, `sound`: call apps with input and with output running now; `now`: seconds on any monotonic
+    /// clock; `switched`: the default microphone or output just changed (apps close and reopen theirs: the wait starts again).
+    public mutating func feed(mic: [CallApps.App], sound: [CallApps.App], now: Double, switched: Bool = false) -> Event? {
+        let names = Set(mic.map(\.name))
         since = since.filter { names.contains($0.key) }
         for n in names where since[n] == nil { since[n] = now }
-        if let call = active {
-            if !apps.isEmpty { lastSeen = now; return nil }
-            if now - (lastSeen ?? now) >= endAfter {
+        if let call = active ?? fading {
+            if mic.contains(call) || switched { lastMic = now }
+            if mic.contains(call) || sound.contains(call) || switched { lastUse = now }
+            let gone = now - lastUse >= (call.closesMicOnMute ? goneAfterIfMuted : goneAfter)
+            if gone || active != nil && now - lastMic >= endAfter {
                 active = nil
-                lastSeen = nil
-                return .ended(call)
+                fading = gone ? nil : call
+                return .ended(call, sure: gone)
             }
-            return nil
+            if active != nil { return nil }
         }
-        // A native call app wins over a browser that also has the mic.
-        let ready = apps.filter { now - (since[$0.name] ?? now) >= startAfter }
-        guard let app = ready.first(where: { !$0.isBrowser }) ?? ready.first else { return nil }
+        // A native call app wins over a browser that also has the mic; so does the call that may only
+        // be muted (talking to a chatbot meanwhile is no new call).
+        let ready = mic.filter { now - (since[$0.name] ?? now) >= startAfter }
+        guard let app = ready.first(where: { !$0.isBrowser || $0 == fading }) ?? (fading == nil ? ready.first : nil) else { return nil }
         active = app
-        lastSeen = now
+        fading = nil
+        lastMic = now
+        lastUse = now
         return .started(app)
     }
 }

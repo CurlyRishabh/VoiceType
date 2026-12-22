@@ -118,10 +118,19 @@ afterwards.
   Audio process tap on all output except VoiceType's own) is **Others**.
 * **The others told apart.** After *Stop*, two small bundled models tell the voices in the Others
   channel apart (Speaker 1, Speaker 2…; rename one and, with *Remember voices* on, its voice is known in the next meeting). Those models split
-  a person into many on a real call, so voices whose prints are alike are joined: six recorded
-  4-person meetings (AMI corpus, 14 to 25 minutes) went from 28–70 voices to 3–5, and the speech
-  under the right voice from 34–65 % to 82–98 %. In Teams and Slack the names on the call window
-  are used too, also when the call is on another Space.
+  a person into many on a real call, so voices whose prints are alike are joined, two that were both
+  heard for long only when they are very alike: six recorded 4-person meetings (AMI corpus, 14 to 25
+  minutes) went from 28–70 voices to 4, and the speech under the right voice from 34–65 % to 89–98 %.
+* **Names from the call window.** In Teams and Slack VoiceType reads who the window marks as
+  speaking, also when the call is on another Space, and names the voices by it. In Teams it also
+  reads who is on the call and who is muted: a voice heard while everyone but one was muted gets
+  that name as a guess ("Priya?"), renaming a speaker offers the people on the call, and Whisper is
+  given their names, so it spells them right. Only names and times are kept, in the meeting's folder;
+  the list of people is at the top of the transcript, and so in *Copy for AI*.
+* **Stops with the call.** A recording started for a call in an app stops about 6 seconds after the
+  app lets go of both the microphone and the sound (12 for Slack). An app that only closes the mic may
+  have muted you (Slack does): then it goes on until the others have been quiet for a while too, or
+  the next call starts in another app. A call in a browser asks.
 * **Written to disk as it records.** Each channel goes to `mic.wav` / `system.wav` (16 kHz, 16-bit)
   in the meeting's folder, aligned on one clock, so a crash, quit or sleep loses nothing. Quitting
   mid-meeting stops and saves it and waits up to 15 s for the transcript; whatever is left after a
@@ -146,8 +155,13 @@ afterwards.
   wait" isn't a correction, nothing is removed as a filler. Only capitals, Hindi script and the
   Dictionary. Whisper's near-silence inventions ("Thank you.") are dropped per chunk, as is a chunk
   that only repeats the one before (hold music, noise), and near-silent chunks aren't decoded.
-* **Echo without headphones.** The mic also hears the others through the speakers. A Me line is
-  dropped when at least 80 % of its words are runs of three or more words that the others said
+* **Echo without headphones.** The mic also hears the others through the speakers. What the
+  speakers played is known (`system.wav`), so it is taken out of the mic before transcribing, as call
+  apps do: an adaptive filter learns the way from the speakers to the mic and subtracts it, and what
+  is left while the others talk is muted unless it is louder than that echo usually is, which is
+  you. On a 19-minute Teams call on laptop speakers, words of the others under Me went from 91 to 8,
+  and 104 of 180 words said over someone louder were kept, not 2. What you say much more quietly
+  than the speakers is lost. `mic.wav` stays as recorded. After that, a Me line is still dropped when at least 80 % of its words are runs of three or more words that the others said
   *during that line* (short lines: only an exact copy said at the same moment, so mirrored replies
   like "Good morning." – "Good morning." stay). Replies that merely share common words with a long
   turn ("I think we can do that") stay. Settings → Meetings → *Remove echo when not using
@@ -161,6 +175,7 @@ afterwards.
 | `transcript.md` | Title, date, time, length, model, languages; a short instruction block for Claude/Codex (summary, decisions, action items with owners, open questions, cite timestamps); then `[hh:mm:ss] **Me:** …` / `**Others:** …` lines, consecutive lines of one speaker merged |
 | `transcript.json` | Every segment: `start`, `end` (seconds), `channel`, `speaker`, `text`, `language` |
 | `meeting.json` | Title, start/end, status, length, decode time, real-time factor, stop reason, system-audio state, word count, failed parts |
+| `screen.json` | Who the call app showed talking and muted, and when (Teams, Slack) |
 | `mic.wav`, `system.wav` | The audio, while recording. Deleted once the transcript is saved unless **Keep audio after transcription** is on (about 115 MB per channel per hour). Always kept when part of the meeting couldn't be transcribed |
 
 **The Meetings page** lists them (title, date, length, words, Recording / Transcribing / Ready /
@@ -189,9 +204,9 @@ your meeting app, as not every capture method honours it).
 anywhere; audio and transcripts stay in the folder above. The meetings folder is inside the one
 home-folder path VoiceType could already write.
 
-**Limits.** Only Me vs Others (several people on the call are all "Others"). No pause/resume: a
-stopped meeting is finished. No live transcript view while recording (it is written in the
-background and shown after Stop). The echo filter is deliberately conservative. Meetings need the
+**Limits.** No pause/resume: a stopped meeting is finished. The others are told apart after Stop
+(about 20 s for a 20-minute call on an M5 Pro); two people who sound alike can share a number.
+Meetings need the
 Whisper model (with only Moonshine imported, English meetings work with chunk-level times).
 
 Test the pipeline without a real call (two macOS voices, a Hindi line, echo in the mic channel):

@@ -5,7 +5,8 @@ import VoiceTypeCore
 /// Everything between captured audio and the transcript, for one meeting:
 ///
 /// * per channel (Me = mic, Others = system audio), on its own queue: alignment to the meeting
-///   clock, the WAV on disk, Silero VAD and live chunking;
+///   clock, the WAV on disk, for the mic the others' voices taken out (EchoCanceller, into a second
+///   WAV that only lives until the transcript is made), Silero VAD and live chunking;
 /// * one shared queue of chunks, decoded ONE at a time through SpeechHost (a dictation waits for at
 ///   most one chunk), each read back from the WAV, filtered and cleaned;
 /// * at the end, echo de-dup, merging and the files.
@@ -21,6 +22,8 @@ final class MeetingPipeline {
         var vadModel: URL
         /// sherpa-onnx Whisper's 6-tokens-per-second workaround (8 s padded chunks); not for whisper.cpp.
         var tokenBudget = false
+        /// Take the others' voices, heard through the speakers, out of the mic before transcribing it.
+        var cancelEcho = false
     }
 
     /// What the meeting produced, before echo de-dup.
@@ -91,6 +94,7 @@ final class MeetingPipeline {
     private let jobs = DispatchQueue(label: "meeting-chunks", qos: .utility)
 
     // `jobs` queue only.
+    private var prompt: String?
     private var pending = Deque<Job>()
     private var readers: [MeetingChannel: WavReader] = [:]
     private var busy = false
@@ -123,6 +127,7 @@ final class MeetingPipeline {
     init(config: Config, speech: SpeechHost, startHostTime: UInt64?, writeAudio: Bool = true) throws {
         self.config = config
         self.speech = speech
+        prompt = config.prompt
         var pipes: [MeetingChannel: Pipe] = [:]
         for ch in MeetingChannel.allCases {
             let url = config.folder.appendingPathComponent(ch.fileName)
@@ -130,6 +135,15 @@ final class MeetingPipeline {
             pipes[ch] = Pipe(channel: ch, file: url, writer: writeAudio ? try WavWriter(url: url) : nil, vad: vad,
                              maxChunk: config.tokenBudget ? WhisperBudget.maxChunkSamples : AudioChunker.maxChunk,
                              startHostTime: startHostTime)
+        }
+        if config.cancelEcho {
+            let others = config.folder.appendingPathComponent(MeetingChannel.others.fileName)
+            if let recorded = WavReader(url: others) { // recovery of a meeting without system audio: nothing to take out
+                try pipes[.me]?.clean(into: config.folder.appendingPathComponent(MeetingFiles.cleanMic),
+                                      // Live: a short wait. Fed from files: as long as it takes. Already recorded: all there is.
+                                      MicCleaner(patience: startHostTime != nil ? MicCleaner.patience : writeAudio ? nil : 0,
+                                                 available: { recorded.sampleCount }, read: { recorded.read($0) }))
+            }
         }
         self.pipes = pipes
         for pipe in pipes.values {
@@ -153,22 +167,28 @@ final class MeetingPipeline {
         for pipe in pipes.values { pipe.ingestFile() }
     }
 
+    /// From the next chunk on: the names on the call are known now.
+    func setPrompt(_ new: String?) { jobs.async { self.prompt = new } }
+
     /// Samples recorded so far on the longer channel.
     var recordedSamples: Int { pipes.values.map(\.recorded).max() ?? 0 }
 
     /// Seals the channels (audio arriving later is ignored), flushes the VAD tails, decodes what is
     /// left, and calls back once (on an internal queue) with every segment.
     func finish(_ completion: @escaping (Outcome) -> Void) {
-        let group = DispatchGroup()
-        for pipe in pipes.values { group.enter(); pipe.finish { group.leave() } }
-        group.notify(queue: jobs) {
+        // The others first: cleaning the last of the mic needs all of their audio.
+        guard let me = pipes[.me], let others = pipes[.others] else { return }
+        me.seal()
+        others.finish { me.finish { self.jobs.async {
+            // Speech is missing from what was transcribed: the meeting is not complete, so its recording stays.
+            if let error = me.cleaningError { self.chunks += 1; self.failed += 1; self.lastError = error }
             self.draftTimer?.cancel()
             self.draftTimer = nil
             for ch in MeetingChannel.allCases where self.drafts[ch]?.shown != nil { self.clearDraft(ch) }
             self.finishing = true
             self.whenDone = completion
             self.checkDone()
-        }
+        } } }
     }
 
     // MARK: decoding, one chunk at a time
@@ -251,7 +271,7 @@ final class MeetingPipeline {
         let generation = d.generation, prefix = d.prefix, shownFrom = d.shown ?? r.lowerBound
         let start = Double(r.lowerBound) / Double(sampleRate), end = Double(r.upperBound) / Double(sampleRate)
         let began = ProcessInfo.processInfo.systemUptime
-        speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt, draft: true, language: lastLanguage[ch]) { [weak self] result in
+        speech.transcribeTimed(config.spec, samples: samples, prompt: prompt, draft: true, language: lastLanguage[ch]) { [weak self] result in
             guard let self else { return }
             self.jobs.async {
                 self.busy = false
@@ -316,7 +336,7 @@ final class MeetingPipeline {
         }
         busy = true
         if job.attempt == 0 { chunks += 1 }
-        speech.transcribeTimed(config.spec, samples: samples, prompt: config.prompt) { [weak self] result in
+        speech.transcribeTimed(config.spec, samples: samples, prompt: prompt) { [weak self] result in
             guard let self else { return }
             self.jobs.async {
                 self.busy = false
@@ -372,6 +392,8 @@ final class MeetingPipeline {
     private func checkDone() {
         guard finishing, !busy, pending.isEmpty, let done = whenDone else { return }
         whenDone = nil
+        readers = [:]
+        try? FileManager.default.removeItem(at: config.folder.appendingPathComponent(MeetingFiles.cleanMic))
         let speechSeconds = pipes.mapValues { Double($0.speechSamples) / Double(sampleRate) }
         done(Outcome(segments: segments.sorted { $0.start < $1.start }, durationSeconds: Double(recordedSamples) / Double(sampleRate),
                      speechSeconds: speechSeconds, decodeMillis: decodeMillis, languages: languages, engine: engine,
@@ -434,10 +456,13 @@ final class MeetingPipeline {
     }
 }
 
-/// One channel: aligned audio -> WAV -> VAD -> chunks. Everything on its own serial queue.
+/// One channel: aligned audio -> WAV (-> the others' voices taken out -> a second WAV) -> VAD -> chunks.
+/// Everything on its own serial queue.
 private final class Pipe {
     let channel: MeetingChannel
-    let file: URL
+    private let recording: URL
+    /// Where the chunks are read from: the recording, or the cleaned one.
+    private(set) var file: URL
     var onChunks: (([MeetingPipeline.Job]) -> Void)?
     var onLevel: ((MeetingChannel, Float) -> Void)?
     var onSilence: ((MeetingChannel, SilenceWatch.State) -> Void)?
@@ -445,12 +470,16 @@ private final class Pipe {
 
     private let queue: DispatchQueue
     private let writer: WavWriter?
+    private var cleaner: (cleaner: MicCleaner, writer: WavWriter)?
+    /// The cleaned audio could not all be written (the recording was).
+    private(set) var cleaningError: String?
     private let vad: SherpaVAD
     private var chunker: LiveChunker
     private let aligner = ChannelAligner()
     private let startHostTime: UInt64?
     private var silence = SilenceWatch()
-    private var position = 0
+    /// Samples recorded, and samples the VAD has seen (fewer while the cleaner holds some back).
+    private var written = 0, position = 0
     private var levelSamples = 0
     private var levelPeak: Float = 0
     /// Finished, or the disk refused audio: nothing more goes in.
@@ -463,6 +492,7 @@ private final class Pipe {
 
     init(channel: MeetingChannel, file: URL, writer: WavWriter?, vad: SherpaVAD, maxChunk: Int, startHostTime: UInt64?) {
         self.channel = channel
+        recording = file
         self.file = file
         self.writer = writer
         self.vad = vad
@@ -471,7 +501,16 @@ private final class Pipe {
         queue = DispatchQueue(label: "meeting-\(channel.rawValue)", qos: .userInitiated)
     }
 
-    var recorded: Int { queue.sync { position } }
+    /// Before any audio: transcribe the cleaned recording, not the recording.
+    func clean(into url: URL, _ cleaner: MicCleaner) throws {
+        self.cleaner = (cleaner, try WavWriter(url: url))
+        file = url
+    }
+
+    var recorded: Int { queue.sync { written } }
+
+    /// Audio arriving later is ignored.
+    func seal() { queue.async { self.sealed = true } }
 
     func append(_ samples: [Float], peak: Float, hostTime: UInt64?, first: Bool) {
         queue.async {
@@ -480,12 +519,12 @@ private final class Pipe {
                 // Never later than now: a buffer can't have been captured in the future.
                 let stamp = min(host, AudioGetCurrentHostTime())
                 let expected = stamp > start ? ChannelAligner.position(nanosSinceStart: AudioConvertHostTimeToNanos(stamp - start)) : 0
-                let gap = self.aligner.gap(written: self.position, expected: expected, exact: first)
+                let gap = self.aligner.gap(written: self.written, expected: expected, exact: first)
                 if gap > 0 { self.padSilence(gap) }
             }
             guard !samples.isEmpty, !self.sealed else { return }
             if let state = self.silence.feed(peak: peak, count: samples.count) { self.onSilence?(self.channel, state) }
-            if self.write(samples) { self.analyze(samples) }
+            if self.write(samples) { self.take(samples) }
             self.meter(samples)
         }
     }
@@ -493,14 +532,14 @@ private final class Pipe {
     /// Recovery: the WAV is already there; run it through the VAD a second at a time.
     func ingestFile() {
         queue.async {
-            WavReader.repairHeader(self.file)
-            guard let reader = WavReader(url: self.file) else { return }
+            WavReader.repairHeader(self.recording)
+            guard let reader = WavReader(url: self.recording) else { return }
             let total = reader.sampleCount
             var at = 0
             while at < total {
                 let block = reader.read(at..<min(total, at + sampleRate))
                 if block.isEmpty { break }
-                self.analyze(block)
+                self.take(block)
                 at += block.count
             }
         }
@@ -514,7 +553,7 @@ private final class Pipe {
         var left = count
         while left > 0 {
             let n = min(left, Self.zeros.count)
-            analyze(n == Self.zeros.count ? Self.zeros : Array(Self.zeros.prefix(n)))
+            take(n == Self.zeros.count ? Self.zeros : Array(Self.zeros.prefix(n)))
             left -= n
         }
     }
@@ -530,6 +569,22 @@ private final class Pipe {
         sealed = true // later chunks would point at audio that isn't on disk
         NSLog("VoiceType meeting: writing %@ failed: %@", channel.fileName, error.localizedDescription)
         onWriteFailure?(channel, error.localizedDescription)
+    }
+
+    /// Recorded audio on its way to the VAD.
+    private func take(_ samples: [Float]) {
+        written += samples.count
+        if let cleaner { cleaned(cleaner.cleaner.feed(samples)) } else { analyze(samples) }
+    }
+
+    private func cleaned(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        do { try cleaner?.writer.append(samples) } catch {
+            cleaningError = error.localizedDescription
+            failed(error)
+            return
+        }
+        analyze(samples)
     }
 
     private func analyze(_ samples: [Float]) {
@@ -581,6 +636,7 @@ private final class Pipe {
     func finish(_ done: @escaping () -> Void) {
         queue.async {
             self.sealed = true
+            if let cleaner = self.cleaner { self.cleaned(cleaner.cleaner.finish()) }
             self.vad.flush()
             var plans: [ChunkPlan] = []
             for seg in self.vad.drain() {
@@ -589,6 +645,7 @@ private final class Pipe {
             }
             plans += self.chunker.finish(total: self.position)
             self.writer?.close()
+            self.cleaner?.writer.close()
             self.send(plans)
             done()
         }

@@ -261,10 +261,10 @@ public enum WhisperPrompt {
     public static let hinglish = "Haan bhai, main bol raha tha ki ye issue kal tak fix ho jayega. Tu screen share kar de, main check karta hoon. Theek hai, phir call karte hain."
 
     /// The meeting prompt: the Dictionary's spellings, then the Hinglish style when `hinglish`
-    /// (last: Whisper follows the text just before the speech most).
-    public static func meeting(_ terms: [String], hinglish: Bool) -> String? {
-        guard hinglish else { return build(terms) }
-        return (build(terms, extra: [], budget: maxCharacters - Self.hinglish.count - 1).map { $0 + " " } ?? "") + Self.hinglish
+    /// (last: Whisper follows the text just before the speech most). `people`: the names on the call.
+    public static func meeting(_ terms: [String], people: [String] = [], hinglish: Bool) -> String? {
+        guard hinglish else { return build(terms, extra: people) }
+        return (build(terms, extra: people, budget: maxCharacters - Self.hinglish.count - 1).map { $0 + " " } ?? "") + Self.hinglish
     }
 
     static func build(_ terms: [String], extra: [String], budget maxCharacters: Int) -> String? {

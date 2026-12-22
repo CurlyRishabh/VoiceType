@@ -21,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let corrections = CorrectionWatch()
     /// A call that started while a meeting was still active.
     private var missedCall: CallApps.App?
+    /// The call the recording was started for (`meetings.startedForCall`).
+    private var recordedCall: CallApps.App?
+    /// "Stop recording?" came up for the call that ended last: once is enough.
+    private var askedToStop = false
     /// The call card on offer: which call, the seconds it has left (they only run while the card is
     /// on screen and the mouse isn't on it), and whether recording starts when they run out.
     private var callOffer: (app: CallApps.App, left: Double, autoStart: Bool)?
@@ -598,7 +602,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         Diagnostics.log("call: \(event), mode \(mode), meeting \(meetings.phase)")
         switch event {
         case .started(let app):
+            askedToStop = false
             guard meetings.phase == .idle else {
+                // The next call, in another app: the recorded one, with its mic closed for a while, is over.
+                if meetings.isRecording, meetings.startedForCall, let recorded = recordedCall, recorded != app, !recorded.isBrowser {
+                    meetings.stop(.callEnded)
+                }
                 // A recording started by hand stays one: when this call ends it asks, it never stops by
                 // itself (an in-person meeting with a short call in it goes on).
                 if meetings.phase == .finishing { missedCall = app }
@@ -606,15 +615,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             // A browser holding the mic may be voice typing or an AI voice chat: always ask.
             offerCall(app, autoStart: mode == "auto" && !app.isBrowser)
-        case .ended(let app):
+        case .ended(let app, let sure):
             if missedCall == app { missedCall = nil }
             if callOffer?.app == app { withdrawCallOffer() }
             guard meetings.isRecording else { return }
-            // A recording of this call stops by itself, once the others have also gone quiet (an app
-            // that releases the mic on mute isn't a hang-up). A browser "call" or a recording started
-            // for something else asks.
-            if meetings.startedForCall, !app.isBrowser, let id = meetings.currentID {
-                stopWhenCallIsOver(app, id: id, checks: 0)
+            // A recording of this call stops by itself: at once when the app has let go of the mic and
+            // the sound, else once the others have also gone quiet (an app that releases the mic on mute
+            // isn't a hang-up). A browser "call" or a recording started for something else asks.
+            if meetings.startedForCall, recordedCall == app, !app.isBrowser, let id = meetings.currentID {
+                if sure { meetings.stop(.callEnded) } else { stopWhenCallIsOver(app, id: id, checks: 0) }
             } else {
                 askToStop(after: app)
             }
@@ -665,6 +674,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func recordCall() {
         guard let app = callOffer?.app ?? calls.activeCall else { return }
         withdrawCallOffer()
+        record(app)
+    }
+
+    private func record(_ app: CallApps.App) {
+        recordedCall = app
         meetings.start(title: app.meetingTitle, forCall: true)
     }
 
@@ -681,21 +695,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func toggleMeetingRecording() {
         if meetings.phase == .idle, let app = calls.activeCall, !app.isBrowser {
             withdrawCallOffer()
-            meetings.start(title: app.meetingTitle, forCall: true)
+            record(app)
         } else {
             meetings.toggle()
         }
     }
 
-    /// Auto-recorded call over: stop once the others have also been quiet for 20 s (people say
-    /// goodbye after hanging up the mic in some apps). Checks every 10 s for up to 3 minutes; a
-    /// call that comes back, or a manual stop, ends the checking.
+    /// The recorded call's mic has been closed for a while but the app still plays sound: stop once the
+    /// others have also been quiet for 20 s, or 2 minutes for an app that closes the mic on mute (you may
+    /// be listening). Checks every 10 s, the first kind for up to 3 minutes and then asks; the call
+    /// coming back, or a stop, ends the checking (the app closing its sound, or the next call, stops it sooner).
     private func stopWhenCallIsOver(_ app: CallApps.App, id: String, checks: Int) {
         guard meetings.isRecording, meetings.currentID == id, meetings.startedForCall, calls.activeCall == nil else { return }
         let quiet = meetings.secondsSinceOthersHeard
         // Never heard the others (no system audio): can't tell the call is over, so ask.
-        if quiet.isFinite, quiet > 20 { meetings.stop(.callEnded); return }
-        guard checks < 18, quiet.isFinite else { return askToStop(after: app) }
+        if quiet.isFinite, quiet > (app.closesMicOnMute ? 120 : 20) { meetings.stop(.callEnded); return }
+        guard app.closesMicOnMute || checks < 18, quiet.isFinite else { return askToStop(after: app) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.stopWhenCallIsOver(app, id: id, checks: checks + 1) }
     }
 
@@ -703,7 +718,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// dictation and stays a while: it is dropped, and Stop does nothing, once that meeting has
     /// stopped, so it can never stop a newer one.
     private func askToStop(after app: CallApps.App) {
-        guard meetings.isRecording, let id = meetings.currentID else { return }
+        guard !askedToStop, meetings.isRecording, let id = meetings.currentID else { return }
+        askedToStop = true
         let same = { [weak self] in self?.meetings.isRecording == true && self?.meetings.currentID == id }
         meetingNotice(.init(text: "Call in \(app.name) ended. Stop recording?", action: "Stop",
                             run: { [weak self] in if same() { self?.meetings.stop() } }, seconds: Self.callCardSeconds, valid: same))
