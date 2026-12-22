@@ -13,7 +13,7 @@ Needs an Apple-silicon Mac (M1 or newer) on macOS 15+.
 | Download | Size | Speech model |
 |---|---|---|
 | [VoiceType.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (default) | ~561 MB | Full offline app with Whisper built in. |
-| [VoiceType-lite.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) | ~22 MB | App only. Reuse an installed model or import one. |
+| [VoiceType-lite.dmg](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) | ~23 MB | App only. Reuse an installed model or import one. |
 | `brew install --cask curlyrishabh/tap/voicetype` | Lite + 574 MB once | Homebrew installs Whisper separately. |
 
 1. Open the disk image and drag VoiceType to **Applications**.

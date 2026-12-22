@@ -36,7 +36,7 @@ These links always point to the newest version:
 |---|---|---|
 | **Android** (12+, arm64) | [**VoiceType.apk**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.apk) (~58 MB) | Open it on the phone and allow "Install unknown apps", or `adb install VoiceType.apk`. Then follow §5. |
 | **macOS** (15+, Apple silicon) | [**VoiceType.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType.dmg) (~561 MB, default) | Full offline app, including Whisper (574 MB). No model download or import needed. |
-| **macOS Lite** | [**VoiceType-lite.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) (~22 MB) | App only. Reuse your installed speech model, or add it on the first-run card: **Download**, then drop the file on the card. |
+| **macOS Lite** | [**VoiceType-lite.dmg**](https://github.com/CurlyRishabh/VoiceType/releases/latest/download/VoiceType-lite.dmg) (~23 MB) | App only. Reuse your installed speech model, or add it on the first-run card: **Download**, then drop the file on the card. |
 | **Homebrew** | `brew install --cask curlyrishabh/tap/voicetype` | Installs Lite and the same Whisper model separately. See [Mac instructions](mac/README.md). |
 | **Speech models** (Android) | [**VoiceTypeModels.zip**](https://github.com/CurlyRishabh/VoiceType/releases/download/models-v1/VoiceTypeModels.zip) (~660 MB) | Unzip, then import the folders in the app (§4). Contains Silero VAD, Moonshine (English) and Whisper small (Hindi + English). The Mac doesn't need this. |
 
