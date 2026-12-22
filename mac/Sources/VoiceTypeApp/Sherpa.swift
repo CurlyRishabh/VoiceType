@@ -1,5 +1,6 @@
 import CSherpaOnnx
 import Foundation
+import Synchronization
 import VoiceTypeCore
 
 enum EngineKind: String, CaseIterable {
@@ -309,8 +310,10 @@ enum MeetingSpeakers {
     struct Found {
         var segments: [TranscriptSegment]
         var speakers: Int
-        /// Names found for voices: from the call app's screen, or remembered voices.
+        /// Names found for voices on the call app's screen.
         var names: [Int: String] = [:]
+        /// Names of remembered voices, for the others.
+        var remembered: [Int: String] = [:]
         /// One voice print per voice (for remembering a name given later). Only with "Remember voices" on.
         var prints: [Int: [Float]] = [:]
     }
@@ -330,14 +333,16 @@ enum MeetingSpeakers {
         // so also a call too long for them.
         let sightings = MeetingVoiceFiles.readSightings(folder)
         let screenNames = !sightings.isEmpty && AppSettings.d.bool(forKey: Key.meetingScreenNames)
-        let seen = screenNames ? ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) : nil
-        guard seen == 1 || timeline.length <= maxSeconds else {
+        // Not when more people were on the call: the one shown may not be the only one who talked.
+        let onlyOne = screenNames && info.people.count <= 1 && ScreenSpeakers.othersSeen(segments: segments, sightings: sightings) == 1
+        guard onlyOne || timeline.length <= maxSeconds else {
             NSLog("VoiceType meeting: %.0f min of the others' speech is too long to tell apart", timeline.length / 60)
             return nil
         }
         let t0 = Date()
         var labelled: [TranscriptSegment], count: Int
-        if seen == 1 {
+        lazy var printer = SherpaVoicePrinter(model: models.embedding)
+        if onlyOne {
             // One person on screen the whole call: the voice models can only split them (the huddle:
             // 6 voices for 1 person). Skip them: same result, without their time and memory.
             labelled = segments.map { var s = $0; s.voice = nil; return s }
@@ -349,14 +354,15 @@ enum MeetingSpeakers {
             var samples: [Float] = []
             samples.reserveCapacity(Int(timeline.length * sr) + sampleRate)
             for r in timeline.ranges { samples += reader.read(Int(r.lowerBound * sr)..<Int(r.upperBound * sr)) }
-            guard let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else {
+            guard let turns = turns(samples, timeline, models) else {
                 NSLog("VoiceType meeting: speaker models failed to load")
                 return nil
             }
-            (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(diarizer.process(samples)))
+            (labelled, count) = SpeakerAssign.assign(segments, turns: timeline.original(turns))
             // They split people too. Prints made for this stay in memory, whatever "Remember voices" says.
-            if count > 1, let printer = SherpaVoicePrinter(model: models.embedding) {
-                (labelled, count) = SpeakerAssign.joined(labelled, prints: voicePrints(labelled, reader: reader, printer: printer, short: true))
+            if count > 1, let printer {
+                let named = screenNames ? ScreenSpeakers.names(segments: labelled, sightings: sightings, shared: true) : [:]
+                (labelled, count) = SpeakerAssign.joined(labelled, prints: voicePrints(labelled, reader: reader, printer: printer, short: true), names: named)
             }
         }
         // One other person: still a voice (1), so it can be named and remembered. (Joined voices keep
@@ -375,7 +381,7 @@ enum MeetingSpeakers {
         found.names = screenNamed
         // Voice prints only with "Remember voices" on: they are personal data.
         let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
-        if remember, count >= 1, let printer = SherpaVoicePrinter(model: models.embedding) {
+        if remember, count >= 1, let printer {
             found.prints = voicePrints(labelled, reader: reader, printer: printer)
         }
         // Then remembered voices.
@@ -387,12 +393,39 @@ enum MeetingSpeakers {
                 Diagnostics.log(String(format: "voices: speaker %d best %.2f, next %.2f", v, best, second))
             }
             for (v, m) in matches where !taken.contains(m.name.lowercased()) {
-                found.names[v] = VoiceLibrary.guess(m.name) // shown as "Priya?" until you confirm it
+                found.remembered[v] = VoiceLibrary.guess(m.name) // shown as "Priya?" until you confirm it
+            }
+        }
+        // Last, who it can only be: everyone else on the call was muted.
+        if screenNames {
+            let named = found.names.merging(found.remembered.mapValues { String($0.dropLast()) }) { a, _ in a }
+            for (v, n) in ScreenSpeakers.namesByMuting(segments: labelled, sightings: sightings, people: info.people, named: named) {
+                found.names[v] = VoiceLibrary.guess(n)
             }
         }
         NSLog("VoiceType meeting: %d voices among the others, %d named (%.0fs of speech analysed in %.1fs)",
-              count, found.names.count, timeline.length, Date().timeIntervalSince(t0))
+              count, found.names.count + found.remembered.count, timeline.length, Date().timeIntervalSince(t0))
         return found
+    }
+
+    /// Who speaks when, in parts side by side: the models hardly use more than two cores each. A person
+    /// is another voice in each part; `SpeakerAssign.joined` puts them together, as it does the voices
+    /// the models split. Three parts instead of one, six recorded meetings: 274 s → 150 s, the right
+    /// person for 94.2% of the speech both ways.
+    private static func turns(_ samples: [Float], _ timeline: SpeakerAssign.Timeline, _ models: (segmentation: URL, embedding: URL)) -> [SpeakerTurn]? {
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let parts = timeline.parts(max(1, min(3, cores / 4, Int(timeline.length / 120))))
+        let found = Mutex<[[SpeakerTurn]?]>(Array(repeating: nil, count: parts.count))
+        DispatchQueue.concurrentPerform(iterations: parts.count) { k in
+            let from = Int(parts[k].lowerBound * Double(sampleRate)), to = min(samples.count, Int(parts[k].upperBound * Double(sampleRate)))
+            guard from < to, let diarizer = SherpaDiarizer(segmentation: models.segmentation, embedding: models.embedding) else { return }
+            let turns = diarizer.process(Array(samples[from..<to])).map {
+                SpeakerTurn(start: $0.start + parts[k].lowerBound, end: $0.end + parts[k].lowerBound, speaker: $0.speaker + 1000 * k)
+            }
+            found.withLock { $0[k] = turns }
+        }
+        let all = found.withLock { $0.compactMap { $0 } }
+        return all.count == parts.count ? all.flatMap { $0 } : nil
     }
 
     /// One print per voice: its longest clear stretches (up to 45 s), averaged. `short`: a voice with
@@ -432,9 +465,10 @@ enum MeetingSpeakers {
         info.speakersPending = false
         if let result, info.status.hasTranscript {
             info.speakers = result.speakers
-            // "Remember voices" may have been turned off while the analysis ran: no prints, no guesses.
+            // "Remember voices" may have been turned off while the analysis ran: no prints, no names from them.
             let remember = AppSettings.d.bool(forKey: Key.meetingRememberVoices)
-            for (v, name) in result.names where info.speakerNames[String(v)] == nil && (remember || !VoiceLibrary.isGuess(name)) {
+            let names = result.names.merging(remember ? result.remembered : [:]) { a, _ in a }
+            for (v, name) in names where info.speakerNames[String(v)] == nil {
                 info.speakerNames[String(v)] = name
             }
             MeetingVoiceFiles.writePrints(remember ? result.prints : [:], to: folder)

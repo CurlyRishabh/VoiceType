@@ -369,9 +369,14 @@ private struct MeetingDetailView: View {
         let alert = NSAlert()
         alert.messageText = "Name Speaker \(voice)"
         let guess = VoiceLibrary.isGuess(current)
-        alert.informativeText = (guess ? "“\(current)” is a guess from a remembered voice. Save to confirm the name. " : "")
+        alert.informativeText = (guess ? "“\(current)” is a guess (a remembered voice, or who wasn’t muted). Save to confirm the name. " : "")
             + "Used in this meeting’s transcript and in Copy for AI. Leave empty for “Speaker \(voice)”."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        let names = store.nameChoices(entry), frame = NSRect(x: 0, y: 0, width: 240, height: 26)
+        let field = names.isEmpty ? NSTextField(frame: frame) : NSComboBox(frame: frame)
+        if let box = field as? NSComboBox {
+            box.addItems(withObjectValues: names)
+            box.completes = true
+        }
         field.stringValue = current == "Speaker \(voice)" ? "" : guess ? String(current.dropLast()) : current
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")

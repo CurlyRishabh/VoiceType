@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+@testable import VoiceTypeCore
+
+@Suite struct EchoCancellerTests {
+    /// Noise that comes and goes like syllables, `on` seconds of every 3 (from `from` seconds on).
+    func voice(_ seconds: Double, seed: UInt64, from: Double = 0, on: Double = 3, level: Float = 0.1) -> [Float] {
+        var state = seed, low: Float = 0
+        return (0..<Int(seconds * Double(sampleRate))).map { i in
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let noise = Float(Int32(truncatingIfNeeded: state >> 32)) / Float(Int32.max)
+            low += 0.4 * (noise - low)
+            let t = Double(i) / Double(sampleRate)
+            guard t >= from, (t - from).truncatingRemainder(dividingBy: 3) < on else { return 0 }
+            return level * low * Float(0.55 + 0.45 * sin(2 * .pi * 4 * t))
+        }
+    }
+
+    /// The loudspeaker heard by the mic: `delay` samples later, through a small room.
+    func room(_ s: [Float], delay: Int = 700, gain: Float = 0.3) -> [Float] {
+        let taps: [(at: Int, gain: Float)] = [(0, 1), (37, -0.6), (113, 0.45), (260, -0.3), (540, 0.2), (900, 0.1)]
+        return s.indices.map { i in
+            var v: Float = 0
+            for t in taps where i - delay - t.at >= 0 { v += t.gain * s[i - delay - t.at] }
+            return gain * v
+        }
+    }
+
+    /// Cleans `mic` in buffers of `buffer` samples, the others' audio all there already.
+    func clean(_ mic: [Float], others: [Float], buffer: Int = 1600, patience: Int? = nil) -> [Float] {
+        let c = MicCleaner(patience: patience, available: { others.count }, read: { Array(others[$0.clamped(to: 0..<others.count)]) })
+        var out: [Float] = []
+        for at in stride(from: 0, to: mic.count, by: buffer) { out += c.feed(Array(mic[at..<min(mic.count, at + buffer)])) }
+        return out + c.finish()
+    }
+
+    func db(_ s: ArraySlice<Float>) -> Float { 10 * log10(s.reduce(0) { $0 + $1 * $1 } / Float(max(1, s.count)) + 1e-12) }
+    func add(_ a: [Float], _ b: [Float]) -> [Float] { zip(a, b).map { $0 + $1 } }
+
+    @Test func theOthersVoicesGo() {
+        let others = voice(12, seed: 1), mic = room(others)
+        let out = clean(mic, others: others)
+        #expect(out.count == mic.count)
+        let late = 5 * sampleRate..<12 * sampleRate
+        #expect(db(mic[late]) - db(out[late]) > 40)
+    }
+
+    /// Me between and over the others' turns: what I said stays, at its place and its level.
+    @Test func myVoiceStays() {
+        let others = voice(18, seed: 1, on: 2), me = voice(18, seed: 2, from: 7, on: 1.5, level: 0.06)
+        let out = clean(add(room(others), me), others: others)
+        // 6–8 s the others, 7–8.5 s me, and so on every 3 s: both for 1 s, me alone for half.
+        for turn in [7.0, 10, 13, 16] {
+            let both = Int((turn + 0.1) * 16000)..<Int((turn + 0.9) * 16000), alone = Int((turn + 1.1) * 16000)..<Int((turn + 1.4) * 16000)
+            #expect(abs(db(out[both]) - db(me[both])) < 3, "over the others at \(turn)")
+            #expect(abs(db(out[alone]) - db(me[alone])) < 0.5, "alone at \(turn)")
+        }
+        // Their part before mine is silent.
+        #expect(db(out[Int(12.1 * 16000)..<Int(12.7 * 16000)]) < -65)
+    }
+
+    /// Loud speakers distort, which no linear filter takes out: the others still go, and my voice over
+    /// theirs, as loud as what the mic hears of them, stays. (About 10 dB quieter than that it is lost:
+    /// letting it through lets their words back in.)
+    @Test func distortedSpeakers() {
+        let others = voice(24, seed: 1, on: 2.5, level: 0.4), me = voice(24, seed: 2, from: 10, on: 1.5, level: 0.1)
+        let echo = room(others.map { 0.1 * tanh(10 * $0) })
+        let out = clean(add(echo, me), others: others)
+        for turn in [10.0, 13, 16, 19] {
+            let both = Int((turn + 0.1) * 16000)..<Int((turn + 1.4) * 16000)
+            #expect(abs(db(out[both]) - db(me[both])) < 2, "at \(turn)")
+        }
+        let theirs = Int(8.6 * 16000)..<Int(9.9 * 16000)
+        #expect(db(echo[theirs]) - db(out[theirs]) > 25)
+    }
+
+    /// Nobody else talking: the recording as it was. On headphones, both talking at once all the time
+    /// (the filter looks for an echo that isn't there): hardly touched.
+    @Test func nothingToTakeOutChangesNothing() {
+        let me = voice(6, seed: 3, on: 2), silence = [Float](repeating: 0, count: me.count)
+        for (others, below) in [(silence, Float(60)), ([], 60), (voice(6, seed: 4), 15)] {
+            let out = clean(me, others: others)
+            #expect(out.count == me.count)
+            let off = zip(out, me).map { $0 - $1 }
+            #expect(db(me[...]) - db(off[...]) > below)
+            #expect(abs(db(me[...]) - db(out[...])) < 1)
+        }
+    }
+
+    /// The way from the speakers to the mic changes (the laptop is moved): learned again in a few seconds,
+    /// and never louder than the mic meanwhile.
+    @Test func followsAChange() {
+        let others = voice(16, seed: 5)
+        let before = room(others), after = room(others, delay: 900, gain: 0.45)
+        let mic = Array(before[..<(8 * sampleRate)] + after[(8 * sampleRate)...])
+        let out = clean(mic, others: others)
+        #expect(db(out[(8 * sampleRate)..<(9 * sampleRate)]) <= db(mic[(8 * sampleRate)..<(9 * sampleRate)]) + 0.1)
+        #expect(db(mic[(11 * sampleRate)...]) - db(out[(11 * sampleRate)...]) > 40)
+    }
+
+    @Test func bufferSizesDontMatter() {
+        let others = voice(4, seed: 6), mic = add(room(others), voice(4, seed: 7, from: 1, on: 1))
+        let whole = clean(mic, others: others, buffer: mic.count)
+        #expect(whole.count == mic.count)
+        #expect(clean(mic, others: others, buffer: 333) == whole)
+        #expect(clean(Array(mic[..<100]), others: others).count == 100)
+        #expect(clean([], others: others).isEmpty)
+        // A recording picked up after a crash: all there is is there, also when that is nothing.
+        #expect(clean(mic, others: others, patience: 0) == whole)
+        let alone = clean(mic, others: [], patience: 0)
+        #expect(alone.count == mic.count)
+        #expect(zip(alone, mic).allSatisfy { abs($0 - $1) < 1e-3 })
+    }
+
+    /// Live, the others' audio may stop coming (a device switch): the mic waits half a second, not longer.
+    @Test func doesNotWaitForeverForTheOthers() {
+        let others = voice(4, seed: 8), me = voice(4, seed: 9)
+        var have = 0
+        let c = MicCleaner(patience: MicCleaner.patience, available: { have }, read: { Array(others[$0]) })
+        var out: [Float] = []
+        for at in stride(from: 0, to: me.count, by: 1600) {
+            have = min(at + 1600, 2 * sampleRate) // stops after 2 s
+            out += c.feed(Array(me[at..<(at + 1600)]))
+            let behind = at + 1600 - out.count
+            #expect(behind <= MicCleaner.patience + (EchoCanceller.delay + 2) * EchoCanceller.block + 1600)
+        }
+        #expect((out + c.finish()).count == me.count)
+    }
+}

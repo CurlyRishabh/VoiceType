@@ -57,6 +57,10 @@ public struct MeetingInfo: Codable, Equatable, Sendable {
     /// Telling the others apart is still to do (it needs the audio, so retention waits for it).
     public var speakersPending = false
 
+    /// The other people the call app showed on the call, and your own name there.
+    public var people: [String] = []
+    public var myName: String?
+
     /// speakerNames keyed by voice number.
     public var names: [Int: String] {
         Dictionary(speakerNames.compactMap { k, v in Int(k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a }) // "1" and "01"
@@ -71,7 +75,7 @@ public struct MeetingInfo: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, title, startedAt, endedAt, status, stopReason, durationSeconds, decodeSeconds, rtf, tailSeconds
         case model, languageSetting, languages, wordCount, systemAudio, echoLinesRemoved, failedChunks, missingSeconds, audioKept, error
-        case speakers, speakerNames, speakersPending
+        case speakers, speakerNames, speakersPending, people, myName
     }
 
     /// Lenient: a field added in a later version, or a hand-edited file, doesn't hide the meeting.
@@ -99,6 +103,8 @@ public struct MeetingInfo: Codable, Equatable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         speakers = try c.decodeIfPresent(Int.self, forKey: .speakers) ?? 0
         speakerNames = (try? c.decodeIfPresent([String: String].self, forKey: .speakerNames)) ?? [:]
+        people = (try? c.decodeIfPresent([String].self, forKey: .people)) ?? []
+        myName = try? c.decodeIfPresent(String.self, forKey: .myName)
         speakersPending = try c.decodeIfPresent(Bool.self, forKey: .speakersPending) ?? false
     }
 }
@@ -137,6 +143,9 @@ public enum MeetingRender {
                     + (1...info.speakers).map { n in info.names[n].map { "\($0) (Speaker \(n))" } ?? "Speaker \(n)" }.joined(separator: ", ")
                 : "- **Speakers:** Me (this Mac's microphone), Others (sound from other apps: everyone else on the call)",
         ]
+        if !info.people.isEmpty {
+            lines.append("- **On the call:** " + ([info.myName.map { ScreenSpeakers.spoken($0) + " (Me)" }].compactMap { $0 } + info.people.map(ScreenSpeakers.spoken)).joined(separator: ", "))
+        }
         var engine: [String] = []
         if !info.model.isEmpty { engine.append(info.model) }
         // "Both" in Latin script decodes as English with a Hinglish prompt: say what was asked for.
@@ -330,13 +339,16 @@ public enum MeetingFiles {
         try encoder.encode(notes).write(to: folder.appendingPathComponent(notesFile), options: .atomic)
     }
 
+    /// The microphone with the others' voices taken out: only there while the transcript is made.
+    public static let cleanMic = "mic-clean.wav"
+
     public static func audioFiles(_ folder: URL) -> [URL] {
         MeetingChannel.allCases.map { folder.appendingPathComponent($0.fileName) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public static func deleteAudio(_ folder: URL) {
-        audioFiles(folder).forEach { try? FileManager.default.removeItem(at: $0) }
+        (audioFiles(folder) + [folder.appendingPathComponent(cleanMic)]).forEach { try? FileManager.default.removeItem(at: $0) }
     }
 }
 

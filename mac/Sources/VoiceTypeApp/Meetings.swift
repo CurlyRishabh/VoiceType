@@ -107,6 +107,15 @@ final class MeetingStore: ObservableObject {
         return entry(folder.lastPathComponent)
     }
 
+    /// Names to pick from for a speaker: the people the call app showed, those without a voice yet first
+    /// (the voice models may have split one), then remembered voices.
+    func nameChoices(_ e: Entry) -> [String] {
+        let info = MeetingFiles.readInfo(e.folder) ?? e.info
+        let used = info.speakerNames.values.filter { !VoiceLibrary.isGuess($0) }
+        let free = CallScreenReading.others(info.people, me: nil).filter { n in !used.contains { CallScreenReading.same(n, $0) } }
+        return CallScreenReading.others(free + info.people + VoiceStore.shared.library.voices.map(\.name), me: nil)
+    }
+
     /// Names one of the others ("Speaker 2" → "Priya"); empty puts the number back. transcript.md follows.
     func renameSpeaker(_ e: Entry, voice: Int, to name: String) {
         var info = MeetingFiles.readInfo(e.folder) ?? e.info
@@ -332,7 +341,7 @@ final class MeetingController: ObservableObject {
             folder = try store.create(start: start, title: info.title)
             do {
                 try MeetingFiles.writeInfo(info, to: folder)
-                pipeline = try MeetingPipeline(config: config(folder, spec, vad, language: info.languageSetting), speech: speech, startHostTime: AudioGetCurrentHostTime())
+                pipeline = try MeetingPipeline(config: config(folder, spec, vad, info), speech: speech, startHostTime: AudioGetCurrentHostTime())
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw error
@@ -365,6 +374,12 @@ final class MeetingController: ObservableObject {
                     self.sightings.append(s)
                     if self.sightings.count % 30 == 0 { self.screenCheckpoint() }
                     if !s.names.isEmpty { self.nameLiveSegmentsFromScreen() }
+                }
+            }
+            watcher.onPeople = { [weak self, weak watcher] people, me in
+                DispatchQueue.main.async {
+                    guard let self, let watcher, self.screen === watcher else { return }
+                    self.callPeople(people, me: me, spec: spec)
                 }
             }
             watcher.start()
@@ -415,14 +430,33 @@ final class MeetingController: ObservableObject {
     }
 
     /// `language`: the meeting's language setting ("en", "hi", "auto").
-    private func config(_ folder: URL, _ spec: EngineSpec, _ vad: URL, language: String) -> MeetingPipeline.Config {
-        let dictionary = AppSettings.dictionary
+    private func config(_ folder: URL, _ spec: EngineSpec, _ vad: URL, _ info: MeetingInfo) -> MeetingPipeline.Config {
         let script = OutputScript(rawValue: UserDefaults.standard.string(forKey: Key.script) ?? "") ?? .latin
         let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
-        let prompt = WhisperPrompt.meeting(dictionary.entries.map(\.to), hinglish: cpp && spec.language == "en" && AppSettings.meetingHinglish(language))
-        return MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt,
-                                      cleanup: MeetingCleanup(script: script, dictionary: dictionary), vadModel: vad,
-                                      tokenBudget: !cpp && spec.kind == .hindiEnglish)
+        return MeetingPipeline.Config(folder: folder, spec: spec, prompt: prompt(spec, info),
+                                      cleanup: MeetingCleanup(script: script, dictionary: AppSettings.dictionary), vadModel: vad,
+                                      tokenBudget: !cpp && spec.kind == .hindiEnglish,
+                                      cancelEcho: UserDefaults.standard.bool(forKey: Key.meetingEchoFilter))
+    }
+
+    /// The Dictionary's spellings and the names on the call, for Whisper.
+    private func prompt(_ spec: EngineSpec, _ info: MeetingInfo) -> String? {
+        let cpp = Recognizers.whisperCppModel(spec, roots: models.roots) != nil
+        return WhisperPrompt.meeting(AppSettings.dictionary.entries.map(\.to), people: (info.people + [info.myName].compactMap { $0 }).map(ScreenSpeakers.spoken),
+                                     hinglish: cpp && spec.language == "en" && AppSettings.meetingHinglish(info.languageSetting))
+    }
+
+    /// The call app showed someone new: kept in meeting.json (also after a crash), and spelled right from here on.
+    private func callPeople(_ people: [String], me: String?, spec: EngineSpec) {
+        guard phase == .recording, let folder else { return }
+        info?.people = people
+        info?.myName = me
+        if var saved = MeetingFiles.readInfo(folder) {
+            saved.people = people
+            saved.myName = me
+            try? MeetingFiles.writeInfo(saved, to: folder)
+        }
+        if let info { pipeline?.setPrompt(prompt(spec, info)) }
     }
 
     static func modelName(_ spec: EngineSpec, _ models: ModelStore) -> String {
@@ -788,7 +822,7 @@ final class MeetingController: ObservableObject {
                                     previous: MeetingInfo? = nil, done: @escaping (MeetingStore.Entry?) -> Void) {
         var info = info
         do {
-            let p = try MeetingPipeline(config: config(entry.folder, spec, vad, language: info.languageSetting), speech: speech, startHostTime: nil, writeAudio: false)
+            let p = try MeetingPipeline(config: config(entry.folder, spec, vad, info), speech: speech, startHostTime: nil, writeAudio: false)
             recoveryPipeline = p
             recoveringID = entry.id
             p.ingestRecordedAudio()

@@ -74,6 +74,7 @@ import Testing
 @Suite struct CallDetectionTests {
     let zoom = CallApps.app(bundleID: "us.zoom.xos")!
     let chrome = CallApps.app(bundleID: "com.google.Chrome.helper")!
+    let slack = CallApps.app(bundleID: "com.tinyspeck.slackmacgap.helper")!
 
     @Test func knownApps() {
         #expect(zoom.meetingTitle == "Zoom call")
@@ -85,44 +86,109 @@ import Testing
     }
 
     @Test func startsAfterHoldingTheMic() {
-        var w = CallWatch(startAfter: 6, endAfter: 20)
-        #expect(w.feed([zoom], now: 0) == nil)
-        #expect(w.feed([zoom], now: 4) == nil)
-        #expect(w.feed([zoom], now: 6) == .started(zoom))
-        #expect(w.feed([zoom], now: 8) == nil) // once
+        var w = CallWatch(startAfter: 6)
+        #expect(w.feed(mic: [zoom], sound: [], now: 0) == nil)
+        #expect(w.feed(mic: [zoom], sound: [], now: 4) == nil)
+        #expect(w.feed(mic: [zoom], sound: [], now: 6) == .started(zoom))
+        #expect(w.feed(mic: [zoom], sound: [], now: 8) == nil) // once
     }
 
     @Test func shortUseIsNotACall() {
-        var w = CallWatch(startAfter: 6, endAfter: 20)
-        _ = w.feed([zoom], now: 0)
-        _ = w.feed([], now: 3)
-        #expect(w.feed([zoom], now: 6) == nil) // the clock restarted at 6
-        #expect(w.feed([zoom], now: 12) == .started(zoom))
+        var w = CallWatch(startAfter: 6)
+        _ = w.feed(mic: [zoom], sound: [zoom], now: 0)
+        _ = w.feed(mic: [], sound: [zoom], now: 3) // playing sound alone is no call either
+        #expect(w.feed(mic: [zoom], sound: [zoom], now: 6) == nil) // the clock restarted at 6
+        #expect(w.feed(mic: [zoom], sound: [zoom], now: 12) == .started(zoom))
     }
 
-    @Test func endsAfterQuietPeriod() {
-        var w = CallWatch(startAfter: 6, endAfter: 20)
-        _ = w.feed([zoom], now: 0)
-        _ = w.feed([zoom], now: 6)
-        #expect(w.feed([], now: 10) == nil)
-        #expect(w.feed([], now: 25) == nil)
-        #expect(w.feed([], now: 26) == .ended(zoom))
+    /// A call from `apps` going on since 0 s (started at 6 s).
+    func inCall(_ app: CallApps.App) -> CallWatch {
+        var w = CallWatch(startAfter: 6, endAfter: 20, goneAfter: 6, goneAfterIfMuted: 12)
+        _ = w.feed(mic: [app], sound: [app], now: 0)
+        #expect(w.feed(mic: [app], sound: [app], now: 6) == .started(app))
+        return w
+    }
+
+    /// Hanging up: the app closes the mic and the sound, and the call is over a few seconds later.
+    @Test func endsSoonOnceMicAndSoundAreClosed() {
+        var w = inCall(zoom)
+        #expect(w.feed(mic: [], sound: [], now: 8) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 12) == .ended(zoom, sure: true))
         #expect(w.active == nil)
     }
 
+    /// Slack closes the mic while you are muted: the sound keeps the call going for `endAfter`, and
+    /// then it is only a guess. Muted and nobody else making a sound: a longer wait than other apps.
+    @Test func aClosedMicAloneIsNotSure() {
+        var w = inCall(slack)
+        for t in stride(from: 8.0, to: 26, by: 2) { #expect(w.feed(mic: [], sound: [slack], now: t) == nil) }
+        #expect(w.feed(mic: [], sound: [slack], now: 26) == .ended(slack, sure: false))
+        w = inCall(slack)
+        #expect(w.feed(mic: [], sound: [], now: 14) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 18) == .ended(slack, sure: true))
+    }
+
+    /// After the guess, the app letting go of the sound too settles it, once. Or a call starts: this app's
+    /// again (you unmuted), or the next one in another app.
+    @Test func aGuessIsSettledLater() {
+        func guessed() -> CallWatch {
+            var w = inCall(slack)
+            #expect(w.feed(mic: [], sound: [slack], now: 26) == .ended(slack, sure: false))
+            return w
+        }
+        var w = guessed()
+        #expect(w.feed(mic: [], sound: [slack], now: 60) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 70) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 72) == .ended(slack, sure: true))
+        #expect(w.feed(mic: [], sound: [], now: 90) == nil)
+        w = guessed()
+        #expect(w.feed(mic: [slack], sound: [slack], now: 30) == nil)
+        #expect(w.feed(mic: [slack], sound: [slack], now: 36) == .started(slack))
+        w = guessed()
+        #expect(w.feed(mic: [zoom], sound: [slack, zoom], now: 30) == nil)
+        #expect(w.feed(mic: [zoom], sound: [slack, zoom], now: 36) == .started(zoom))
+        #expect(w.feed(mic: [zoom], sound: [zoom], now: 60) == nil) // Slack's end no longer matters
+        // The mic in a browser meanwhile is no new call: a chatbot, while you are muted.
+        w = guessed()
+        for t in stride(from: 30.0, to: 50, by: 2) { #expect(w.feed(mic: [chrome], sound: [slack], now: t) == nil) }
+        #expect(w.feed(mic: [], sound: [], now: 60) == .ended(slack, sure: true))
+    }
+
+    /// The headset goes on: the wait starts again at the switch.
+    @Test func aDeviceSwitchStartsTheWaitAgain() {
+        var w = inCall(zoom)
+        #expect(w.feed(mic: [], sound: [], now: 10) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 12, switched: true) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 17) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 18) == .ended(zoom, sure: true))
+        // Muted in Slack for a while: the switch is no end either, not even a guess.
+        w = inCall(slack)
+        #expect(w.feed(mic: [], sound: [slack], now: 24) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 26, switched: true) == nil)
+        #expect(w.feed(mic: [], sound: [slack], now: 30) == nil)
+        #expect(w.feed(mic: [], sound: [slack], now: 46) == .ended(slack, sure: false))
+    }
+
+    /// Switching to a headset drops both for a moment; coming back starts the wait again.
     @Test func briefDropDoesNotEnd() {
-        var w = CallWatch(startAfter: 6, endAfter: 20)
-        _ = w.feed([zoom], now: 0)
-        _ = w.feed([zoom], now: 6)
-        _ = w.feed([], now: 10)
-        #expect(w.feed([zoom], now: 20) == nil)
-        #expect(w.feed([], now: 35) == nil)
-        #expect(w.feed([], now: 40) == .ended(zoom))
+        var w = inCall(zoom)
+        #expect(w.feed(mic: [], sound: [], now: 11) == nil)
+        #expect(w.feed(mic: [zoom], sound: [zoom], now: 13) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 18) == nil)
+        #expect(w.feed(mic: [], sound: [], now: 19) == .ended(zoom, sure: true))
+    }
+
+    /// The next call, in another app, doesn't keep this one going: this one ends, then that one starts.
+    @Test func anotherAppsCallDoesNotKeepItGoing() {
+        var w = inCall(zoom)
+        #expect(w.feed(mic: [slack], sound: [slack], now: 8) == nil)
+        #expect(w.feed(mic: [slack], sound: [slack], now: 12) == .ended(zoom, sure: true))
+        #expect(w.feed(mic: [slack], sound: [slack], now: 14) == .started(slack))
     }
 
     @Test func nativeAppBeatsBrowser() {
-        var w = CallWatch(startAfter: 6, endAfter: 20)
-        _ = w.feed([chrome, zoom], now: 0)
-        #expect(w.feed([chrome, zoom], now: 6) == .started(zoom))
+        var w = CallWatch(startAfter: 6)
+        _ = w.feed(mic: [chrome, zoom], sound: [], now: 0)
+        #expect(w.feed(mic: [chrome, zoom], sound: [], now: 6) == .started(zoom))
     }
 }

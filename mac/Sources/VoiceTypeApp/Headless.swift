@@ -213,7 +213,7 @@ enum Headless {
 
             let terms = ProcessInfo.processInfo.environment["VOICETYPE_PROMPT"]?.components(separatedBy: ",") ?? []
             let config = MeetingPipeline.Config(folder: folder, spec: spec, prompt: WhisperPrompt.meeting(terms, hinglish: hinglish), cleanup: MeetingCleanup(script: script),
-                                                vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish)
+                                                vadModel: vad, tokenBudget: !cpp && spec.kind == .hindiEnglish, cancelEcho: echo)
             let pipeline = try MeetingPipeline(config: config, speech: speech, startHostTime: nil)
             if speed != nil { // fed in real time: show the live drafts too
                 let fedAt = Date()
@@ -303,6 +303,24 @@ enum Headless {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             mute.end(wait: true)
             exit(0)
+        }
+        dispatchMain()
+    }
+
+    /// Who is on the call, muted and talking, read off the call app's window as a recording would. Saves nothing.
+    static func callScreen(_ all: [String]) -> Never {
+        let seconds = all.count > 2 ? Double(all[2]) ?? 60 : 60
+        setvbuf(stdout, nil, _IOLBF, 0)
+        AppSettings.registerDefaults()
+        let watcher = CallScreenWatcher(startUptime: ProcessInfo.processInfo.systemUptime)
+        watcher.onPeople = { people, me in print("PEOPLE\tme=\(me ?? "?")\t\(people.joined(separator: ", "))") }
+        watcher.onSighting = { s in
+            print(String(format: "%.1fs", s.at), "talking=\(s.names.joined(separator: ", "))", s.muted.map { "muted=\($0.joined(separator: ", "))" } ?? "", separator: "\t")
+        }
+        watcher.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            watcher.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) } // time to put the app's accessibility back
         }
         dispatchMain()
     }

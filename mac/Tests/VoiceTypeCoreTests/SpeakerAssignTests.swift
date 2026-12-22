@@ -13,6 +13,15 @@ import Testing
         #expect(turns == [SpeakerTurn(start: 13, end: 14, speaker: 7), SpeakerTurn(start: 30, end: 31, speaker: 7)])
     }
 
+    /// Cut between two stretches of speech near the even cut, or through a long one.
+    @Test func timelineInParts() {
+        let tl = SpeakerAssign.Timeline([o(0, 100), o(200, 310), o(400, 490)], pad: 0, total: 1000) // joined: 0–100–210–300
+        #expect(tl.parts(1) == [0..<300])
+        #expect(tl.parts(3) == [0..<100, 100..<210, 210..<300])
+        #expect(SpeakerAssign.Timeline([o(0, 300)], pad: 0, total: 300).parts(3) == [0..<100, 100..<200, 200..<300])
+        #expect(SpeakerAssign.Timeline([], total: 10).parts(2).isEmpty)
+    }
+
     @Test func meIsIgnored() {
         let tl = SpeakerAssign.Timeline([TranscriptSegment(start: 0, end: 5, channel: .me, text: "hi")], total: 10)
         #expect(tl.ranges.isEmpty)
@@ -80,8 +89,35 @@ import Testing
     /// a hair under the bar.
     @Test func joinedPrintsKeepTheirWeight() {
         func at(_ degrees: Float) -> [Float] { [cos(degrees * .pi / 180), sin(degrees * .pi / 180)] }
-        let r = SpeakerAssign.joined([v(0, 20, 1), v(20, 60, 2), v(60, 90, 3), v(90, 110, 4)], prints: [1: at(-2), 2: at(29), 3: at(56), 4: at(88)])
+        let r = SpeakerAssign.joined([v(0, 20, 1), v(20, 60, 2), v(60, 90, 3), v(90, 105, 4)], prints: [1: at(-2), 2: at(29), 3: at(56), 4: at(88)])
         #expect(r.segments.map(\.voice) == [1, 1, 1, 2])
+    }
+
+    /// Two people who sound somewhat alike (0.57 on a real call): one voice each when both were heard
+    /// for long, however short the pieces they were found in; a short piece still joins at that likeness.
+    @Test func longVoicesNeedACloserMatch() {
+        func at(_ degrees: Float) -> [Float] { [cos(degrees * .pi / 180), sin(degrees * .pi / 180)] }
+        let prints = [1: at(0), 2: at(55)] // 0.57
+        #expect(SpeakerAssign.joined([v(0, 200, 1), v(200, 300, 2)], prints: prints).speakers == 2)
+        #expect(SpeakerAssign.joined([v(0, 200, 1), v(200, 215, 2)], prints: prints).speakers == 1)
+        #expect(SpeakerAssign.joined([v(0, 200, 1), v(200, 300, 2)], prints: [1: at(0), 2: at(40)]).speakers == 1) // 0.77
+    }
+
+    /// The call app's screen knows better: voices it gave two names stay two, also a brief one.
+    @Test func voicesNamedApartStayApart() {
+        let segs = [v(0, 200, 1), v(200, 400, 2), v(400, 403, 3)]
+        let prints: [Int: [Float]] = [1: [1, 0.1], 2: [1, 0.2], 3: [1, 0.15]]
+        #expect(SpeakerAssign.joined(segs, prints: prints).speakers == 1)
+        let r = SpeakerAssign.joined(segs, prints: prints, names: [1: "Priya", 2: "Rahul", 3: "Asha"])
+        #expect(r.segments.map(\.voice) == [1, 2, 3])
+        #expect(SpeakerAssign.joined(segs, prints: prints, names: [1: "Priya", 3: "priya"]).speakers == 1)
+        // Two brief ones with different names don't meet in the unnamed one between them.
+        let brief = SpeakerAssign.joined([v(0, 200, 1), v(200, 207, 2), v(207, 214, 3)], prints: prints, names: [2: "Rahul", 3: "Asha"])
+        #expect(brief.segments[1].voice != brief.segments[2].voice)
+        // A few seconds a little like the long voice go to it, but not with a name of their own on it.
+        let rough: [Int: [Float]] = [1: [1, 0], 2: [0.4, 0.9]]
+        #expect(SpeakerAssign.joined([v(0, 200, 1), v(200, 204, 2)], prints: rough).speakers == 1)
+        #expect(SpeakerAssign.joined([v(0, 200, 1), v(200, 204, 2)], prints: rough, names: [2: "Asha"]).speakers == 2)
     }
 
     /// A print of zeros or of numbers that aren't (silence, a model hiccup) is no print.

@@ -156,7 +156,9 @@ public struct VoiceLibrary: Codable, Equatable, Sendable {
 public struct ScreenSighting: Codable, Equatable, Sendable {
     public var at: Double
     public var names: [String]
-    public init(at: Double, names: [String]) { self.at = at; self.names = names }
+    /// The people shown as muted; nil when the window didn't say (or wasn't seen).
+    public var muted: [String]?
+    public init(at: Double, names: [String], muted: [String]? = nil) { self.at = at; self.names = names; self.muted = muted }
 }
 
 /// Reading "who is speaking" from a call app's accessibility labels, and matching it to voices.
@@ -197,8 +199,20 @@ public enum ScreenSpeakers {
         #"^(.+?)\s*[,(\-–]\s*(?:is\s+)?(?:speaking|talking)"# + tail,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
-    /// Call-app states that follow a name after a comma.
-    private static let stateWords = #"\b(?:muted|unmuted|mic|microphone|video|camera|sharing|presenting|screen|hand|raised|pinned|spotlight(?:ed)?|host|organi[sz]er|presenter|guest|external)\b"#
+    /// What a call app says next to a name, between commas: states, roles, badges. Not the surnames Hand and Guest.
+    static let stateWords = #"\b(?:muted|unmuted|mic|microphone|video|camera|shar(?:ed|ing)|screen|content|presenting|presentation|whiteboard|raised|pinned|spotlight(?:ed)?|host|organi[sz]er|presenter|attendee|meeting\s+guest|external|network|connection|indicator|control|speaking|talking|hold|joining|calling)\b|^\s*(?:hand|guest)\s*$"#
+
+    /// The part of a label is a name, not a state ("(External)" and the like aside).
+    static func isName(_ part: some StringProtocol) -> Bool {
+        part.replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
+            .range(of: stateWords, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    /// "Shah, Priya" as it is said: "Priya Shah".
+    public static func spoken(_ name: String) -> String {
+        let parts = name.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        return parts.count == 2 ? parts[1] + " " + parts[0] : name
+    }
 
     /// Words that are in sentences and buttons, not in people's names ("Thanks for", "Start").
     private static let notNameWords: Set<String> = [
@@ -224,11 +238,7 @@ public enum ScreenSpeakers {
             let parts = l[r].split(separator: ",")
             guard let first = parts.first else { continue } // ", is speaking": commas only
             var name = String(first)
-            if parts.count > 1, first.split(separator: " ").count == 1,
-               parts[1].replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
-                   .range(of: stateWords, options: [.regularExpression, .caseInsensitive]) == nil {
-                name += "," + parts[1]
-            }
+            if parts.count > 1, first.split(separator: " ").count == 1, isName(parts[1]) { name += "," + parts[1] }
             if let n = cleanName(name) { return n }
         }
         return nil
@@ -380,6 +390,47 @@ public enum ScreenSpeakers {
             for (v, byName) in votes where out[v] == nil && byName.count == 1 {
                 if let (name, _) = byName.first, named.contains(name.lowercased()) { out[v] = name }
             }
+        }
+        return out
+    }
+
+    /// Reads of the call window a voice needs before muting says anything about it.
+    public static let minMutedVotes = 5
+    /// Who a voice still without a name can only be: the one person on the call who wasn't muted while
+    /// it spoke (`people`: everyone else on the call). When someone who has a voice already (`named`)
+    /// wasn't muted either (a host who never mutes), the other one gets the name only if they were
+    /// muted most of the time outside this voice: the voice models may have split the first person.
+    /// Someone whose state wasn't seen may be the one, so then there is no name.
+    public static func namesByMuting(segments: [TranscriptSegment], sightings: [ScreenSighting], people: [String], named: [Int: String]) -> [Int: String] {
+        var reads: [Int: Int] = [:], mutedDuring: [Int: [String: Int]] = [:], allReads = 0, mutedEver: [String: Int] = [:]
+        let others = segments.filter { $0.channel == .others && $0.voice != nil }
+        for s in sightings {
+            guard let muted = s.muted.map({ Set($0.map { $0.lowercased() }) }) else { continue }
+            allReads += 1
+            for n in muted { mutedEver[n, default: 0] += 1 }
+            let voices = Set(others.filter { s.at >= $0.start && s.at <= $0.end }.map { $0.voice! })
+            guard voices.count == 1, let v = voices.first else { continue }
+            reads[v, default: 0] += 1
+            for n in muted { mutedDuring[v, default: [:]][n, default: 0] += 1 }
+        }
+        // One other person on the call says nothing about several voices.
+        guard people.count > 1 || Set(others.map(\.voice)).count == 1 else { return [:] }
+        var taken = Set(named.values.map { $0.lowercased() })
+        var open = reads.filter { $0.value >= minMutedVotes && named[$0.key] == nil }.keys.sorted()
+        var out: [Int: String] = [:]
+        while let (v, name) = open.lazy.compactMap({ v -> (Int, String)? in
+            func muted(_ p: String) -> Int { mutedDuring[v]?[p.lowercased()] ?? 0 }
+            // Unmuting takes a moment to show: muted in up to a fifth of the reads still counts as talking.
+            let can = people.filter { muted($0) * 5 <= reads[v]! }
+            let left = can.filter { !taken.contains($0.lowercased()) }
+            guard left.count == 1 else { return nil }
+            let outside = allReads - reads[v]!
+            let evidence = can.count == 1 || outside >= minMutedVotes && ((mutedEver[left[0].lowercased()] ?? 0) - muted(left[0])) * 2 > outside
+            return evidence ? (v, left[0]) : nil
+        }).first {
+            out[v] = name
+            taken.insert(name.lowercased())
+            open.removeAll { $0 == v }
         }
         return out
     }

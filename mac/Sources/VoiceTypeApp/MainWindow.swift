@@ -992,7 +992,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingEchoFilter) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remove echo when not using headphones")
-                    Text("Without headphones your mic also hears the others. Drops those repeated lines from Me.")
+                    Text("Without headphones your mic also hears the others. Takes their voices out of Me.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
@@ -1024,7 +1024,7 @@ struct SettingsPane: View {
             Toggle(isOn: $meetingScreenNames) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Names from the Teams or Slack window")
-                    Text("While you record, VoiceType reads who Teams or a Slack huddle marks as speaking (names only, through Accessibility) and puts those names on the lines.")
+                    Text("While you record, VoiceType reads who Teams or a Slack huddle marks as speaking, and in Teams also who is on the call and who is muted (names only, through Accessibility). It puts those names on the lines and spells them right.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
