@@ -238,9 +238,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
-        submenu("View", [
-            item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
-        ])
+        submenu("View", MainModel.Section.allCases.map {
+            let page = item($0.title, #selector(openPage), "\($0.number)")
+            page.target = self
+            page.representedObject = $0
+            return page
+        } + [.separator(), item("Show or Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])])
         let window = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
@@ -922,6 +925,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func openSettings() { showSettings() }
 
     @objc private func openMeetings() { showMainWindow(.meetings) }
+
+    @objc private func openPage(_ item: NSMenuItem) { showMainWindow(item.representedObject as? MainModel.Section) }
 
     @objc private func newScratchpadNote() {
         showMainWindow(.scratchpad)

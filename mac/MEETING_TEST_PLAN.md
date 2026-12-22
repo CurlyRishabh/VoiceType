@@ -157,7 +157,7 @@ Use the test build, so your own VoiceType keeps its data: quit VoiceType, run
    card opens once and says that an update can switch it off; the next launch does not open it again.
 6. Main window: ☰ and ⌃⌘S fold the sidebar away; quit and reopen: it stays that way. Make the
    window narrow: the sidebar goes by itself and comes back when it is wide.
-   ↑ and ↓ move through the pages while the sidebar has the focus, and stay in a text field that has it.
+   ⌘1 to ⌘7 open the pages, also with the sidebar hidden.
 7. Dictate into TextEdit, Slack, Chrome and Notes: the text is pasted, not just copied. If it is only
    copied, the notice says "Copied. Press ⌘V to paste"; check
    `~/Library/Application Support/VoiceType/diagnostics.log` (permission state at launch and each

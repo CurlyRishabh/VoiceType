@@ -11,6 +11,8 @@ final class MainModel: ObservableObject {
     enum Section: CaseIterable, Identifiable {
         case home, meetings, dictionary, scratchpad, history, snippets, styles
         var id: Self { self }
+        /// ⌘1 to ⌘7.
+        var number: Int { Self.allCases.firstIndex(of: self)! + 1 }
         var title: String {
             switch self {
             case .home: return "Home"
@@ -137,25 +139,43 @@ final class MainSplitController: NSSplitViewController, NSToolbarDelegate {
     }
 }
 
-/// The pages: the ones you come back to on top, then the two that change what is typed.
+/// The pages: the ones you come back to on top, then the two that change what is typed. In the
+/// middle of the window's height, near the pointer: a List always starts at the top.
 private struct SidebarView: View {
     @ObservedObject var model: MainModel
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        // A click on empty space clears a List's selection: the page stays.
-        List(selection: Binding<MainModel.Section?>(get: { model.section }, set: { if let s = $0 { model.section = s } })) {
+        VStack(alignment: .leading, spacing: 2) {
             rows([.home, .meetings, .dictionary, .scratchpad, .history])
-            Section("Writing") { rows([.snippets, .styles]) }
+            Text("Writing").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .padding(.leading, 10).padding(.top, 14).padding(.bottom, 2).accessibilityAddTraits(.isHeader)
+            rows([.snippets, .styles])
         }
-        .listStyle(.sidebar)
-        .tint(Mist.accent)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
     }
 
     private func rows(_ pages: [MainModel.Section]) -> some View {
         ForEach(pages) { page in
-            // The weight on the text itself: macOS makes the selected row bold and leaves it bold when
-            // the page changes from code ("See all", a notification).
-            Label { Text(page.title).fontWeight(.regular) } icon: { Image(systemName: page.symbol) }.tag(page)
+            let selected = model.section == page
+            Button { model.section = page } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: page.symbol).foregroundStyle(selected ? Mist.accent : .secondary)
+                        .frame(width: 22).accessibilityHidden(true)
+                    Text(page.title)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 14))
+                .padding(.horizontal, 8).frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Mist.accent.opacity(0.16) : .clear)
+                    .strokeBorder(selected && contrast == .increased ? Mist.accent : .clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("⌘\(page.number)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 }
