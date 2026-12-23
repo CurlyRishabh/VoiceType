@@ -11,6 +11,9 @@ public enum CallApps {
         public let isBrowser: Bool
         /// Muting yourself may close the microphone, so a closed one says less (Slack does; a web page may).
         public var closesMicOnMute: Bool { isBrowser || name == "Slack" }
+        /// A window you can't see is not redrawn: its mute button keeps the old label, and a second press
+        /// does the same again instead of undoing the first (measured, Slack 4.53).
+        public var freezesOutOfView: Bool { name == "Slack" }
     }
 
     static let known: [(prefix: String, app: App)] = [
@@ -38,6 +41,17 @@ public enum CallApps {
 
     public static func app(bundleID: String) -> App? {
         known.first { bundleID.hasPrefix($0.prefix) }?.app
+    }
+
+    /// Two windows of one call, by their titles: Teams' "Daily | Microsoft Teams" and, while you are in
+    /// another window, its small "Meeting compact view | Daily | Microsoft Teams".
+    public static func sameCall(_ a: String, _ b: String) -> Bool {
+        // Only the name itself: an organisation or account after it is the same for every call.
+        func name(_ title: String) -> String {
+            let parts = title.lowercased().components(separatedBy: " | ").map { $0.trimmingCharacters(in: .whitespaces) }
+            return parts.first { $0 != "meeting compact view" } ?? ""
+        }
+        return name(a) == name(b) && !["", "microsoft teams"].contains(name(a))
     }
 }
 

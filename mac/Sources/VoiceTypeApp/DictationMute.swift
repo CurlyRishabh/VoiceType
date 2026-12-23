@@ -19,7 +19,7 @@ final class DictationMute {
     /// What VoiceType muted: per device, the mute elements it switched (speakerQueue only).
     private var speakers: [(device: AudioObjectID, uid: String?, elements: [UInt32])] = []
     /// The call VoiceType muted: its button, and the window it is in (callQueue only).
-    private var call: (button: AXUIElement, window: AXUIElement?, app: String, callApp: CallApps.App?, pressedAt: TimeInterval)?
+    private var call: (button: AXUIElement, window: AXUIElement?, title: String, app: String, pid: pid_t, callApp: CallApps.App?, pressedAt: TimeInterval)?
     /// The call VoiceType last unmuted: still in the call for a moment, though Slack reopens its mic
     /// only after a while (a dictation right after must mute it again). callQueue only.
     private var lastUnmuted: (app: CallApps.App, at: TimeInterval)?
@@ -211,8 +211,7 @@ final class DictationMute {
             unsure = nil
             for app in apps {
                 let pid = app.processIdentifier
-                let cached = known[pid].flatMap { b in Self.state(b).map { (element: b, state: $0) } }
-                guard let found = cached.map({ ($0, sure: true) }) ?? micButton(pid: pid, gen: gen) else { continue }
+                guard let found = micButton(pid: pid, in: CallApps.app(bundleID: app.bundleIdentifier ?? ""), gen: gen) else { continue }
                 guard isCurrent(gen) else { return }
                 guard found.sure else {
                     if unsure == nil { unsure = (found.0, app) }
@@ -239,8 +238,10 @@ final class DictationMute {
         } else if !alreadyMuted.isEmpty {
             Self.note("already muted in \(alreadyMuted.joined(separator: ", "))")
         } else {
-            Self.note("no single mic button in \(inCall.sorted().joined(separator: ", ")) (last read: \(Self.lastRead.windows) windows, \(Self.lastRead.elements) elements)")
-            problem("Call mic not muted: no mute button found in \(inCall.sorted().joined(separator: ", "))")
+            let names = inCall.sorted().joined(separator: ", ")
+            Self.note("no single mic button in \(names) (last read: \(Self.lastRead.windows) windows, \(Self.lastRead.elements) elements)")
+            let frozen = apps.contains { CallApps.app(bundleID: $0.bundleIdentifier ?? "")?.freezesOutOfView == true }
+            problem(frozen ? "Call mic not muted: the mute button of \(names) is out of view" : "Call mic not muted: no mute button found in \(names)")
         }
     }
 
@@ -250,17 +251,20 @@ final class DictationMute {
         let name = app.localizedName ?? "call app"
         // A busy Electron app may answer the press late: a longer wait than for reading. The
         // button must then show you muted: one whose label never changes can't be read, so
-        // the press is undone (it may have unmuted you) and the app is left alone.
+        // the press is undone (it may have unmuted you) and you are told to look.
         AXUIElementSetMessagingTimeout(button, 1.0)
         let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-        guard Self.wait(for: .muted, on: button, upTo: 0.6) else {
+        let callApp = CallApps.app(bundleID: app.bundleIdentifier ?? "")
+        // Covered in this very moment: pressed while in view, so it did mute, but can't show it any more.
+        func coveredSince() -> Bool { pressed && callApp?.freezesOutOfView == true && !Self.isInView(button, pid: app.processIdentifier) }
+        guard Self.wait(for: .muted, on: button, upTo: 0.6) || coveredSince() else {
             if pressed { AXUIElementPerformAction(button, kAXPressAction as CFString) }
             known[app.processIdentifier] = nil // look for the button afresh next time
-            problem("Call mic not muted: \(name)'s mute button didn't respond")
+            problem(pressed ? "Check your mic in \(name): its mute button didn't respond" : "Call mic not muted: \(name)'s mute button didn't respond")
             return false
         }
-        let callApp = CallApps.app(bundleID: app.bundleIdentifier ?? "")
-        call = (button, Self.window(of: button), name, callApp, ProcessInfo.processInfo.systemUptime)
+        let window = Self.window(of: button)
+        call = (button, window, window.map(CallWindows.title) ?? "", name, app.processIdentifier, callApp, ProcessInfo.processInfo.systemUptime)
         Self.heldCall.withLock { $0 = callApp }
         return true
     }
@@ -269,36 +273,46 @@ final class DictationMute {
     /// may not have flipped the button yet, and Electron apps may swap the button for a new one: it
     /// waits briefly and looks for the button again, in the same window only (another call joined
     /// muted meanwhile is never unmuted), before deciding you unmuted yourself or the call ended.
+    /// Out of view or closed, a button proves nothing: the call's button in view is asked instead (Slack
+    /// has one call at a time, Teams' windows name theirs), with a second to show the mute, as its window
+    /// may have come into view just now.
     /// It then waits for the button to show the mic on, so a dictation right after sees the truth.
     private func restoreCall() {
         guard let call else { return }
         self.call = nil
         defer { Self.heldCall.withLock { $0 = nil } }
         var button = call.button
-        let until = max(call.pressedAt + 0.6, ProcessInfo.processInfo.systemUptime + 0.2)
+        let freezes = call.callApp?.freezesOutOfView == true // its button may still be on its way into view
+        var until = max(call.pressedAt + 0.6, ProcessInfo.processInfo.systemUptime + (freezes ? 1 : 0.2))
+        var swapped = false
         while true {
             var state = Self.state(button)
+            let inView = Self.isInView(button, pid: call.pid)
+            if !inView, let seen = buttonInView(pid: call.pid, in: call.callApp, muted: call.title) {
+                (button, state) = seen
+                known[call.pid] = button
+                if !swapped { until = ProcessInfo.processInfo.systemUptime + 1 }
+                swapped = true
+            }
             // A closed window answers nothing, so the search finds nothing.
-            if state == nil, let window = call.window, let found = Self.search([window], deadline: ProcessInfo.processInfo.systemUptime + 0.2).only {
+            if state == nil, let window = call.window, let found = Self.search([window], named: freezes, deadline: ProcessInfo.processInfo.systemUptime + 0.2).only {
                 button = found.element
                 state = found.state
             }
             if state == .muted {
                 AXUIElementSetMessagingTimeout(button, 1.0)
                 let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
-                let confirmed = Self.wait(for: .live, on: button, upTo: 0.6)
-                guard pressed || confirmed else {
-                    problem("You may still be muted in \(call.app)")
-                    return
-                }
-                if let app = call.callApp { lastUnmuted = (app, ProcessInfo.processInfo.systemUptime) }
-                Self.note("unmuted the mic in \(call.app)\(confirmed ? "" : " (not shown yet)")")
+                let confirmed = Self.wait(for: .live, on: button, upTo: 1.0)
+                if pressed || confirmed, let app = call.callApp { lastUnmuted = (app, ProcessInfo.processInfo.systemUptime) }
+                // Never taken as done unseen: a call that stays muted without a word is the worst outcome.
+                if confirmed { Self.note("unmuted the mic in \(call.app)") } else { problem("You may still be muted in \(call.app)") }
                 return
             }
             guard ProcessInfo.processInfo.systemUptime < until else {
-                // Shows the mic on: you unmuted yourself. Gone (window closed: the call ended, or a
-                // button that can't be found again): say so, you may still be muted.
-                if state == .live { Self.note("\(call.app) not unmuted (you unmuted yourself)") } else { problem("You may still be muted in \(call.app)") }
+                // Shows the mic on: you unmuted yourself. Gone (window closed: the call ended, or a button that
+                // can't be found again), just come into view, or frozen: say so, you may still be muted.
+                let certain = !swapped && (inView || !freezes)
+                if state == .live, certain { Self.note("\(call.app) not unmuted (you unmuted yourself)") } else { problem("You may still be muted in \(call.app)") }
                 return
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -369,20 +383,50 @@ final class DictationMute {
         var only: Button? { call ?? (others.count == 1 && !unclear ? others[0] : nil) }
     }
 
-    /// The app's own mic button: its windows on this Space and its main window first, then all others
-    /// (a call in its own window and Space while you dictate in a full-screen app). `sure`: it is in
-    /// the call's window. `gen` nil: never cut short.
-    private func micButton(pid: pid_t, gen: Int?) -> (Button, sure: Bool)? {
+    private static func isInView(_ button: AXUIElement, pid: pid_t) -> Bool {
+        window(of: button).map { !CallWindows.inView([$0], pid: pid).isEmpty } ?? false
+    }
+
+    /// The call's mic button in a window you can see at least a part of, so what it shows is true: the last
+    /// one found, or another. Slack swaps its huddle window for a small floating panel as you go to
+    /// another app, Teams its big window for a compact view. Only windows titled like a call are read, or
+    /// like the one VoiceType muted (`title`): Slack's titles say nothing, but it has one call at a time.
+    private func buttonInView(pid: pid_t, in callApp: CallApps.App?, muted title: String? = nil) -> Button? {
+        if title == nil, let b = known[pid], let state = Self.state(b), Self.isInView(b, pid: pid) { return (b, state) }
+        let freezes = callApp?.freezesOutOfView == true
+        func look(_ windows: [AXUIElement]) -> Button? {
+            let seen = CallWindows.inView(windows, pid: pid).filter { w in
+                freezes || title.map { CallApps.sameCall($0, CallWindows.title(w)) } ?? CallWindows.isCallTitle(CallWindows.title(w))
+            }
+            return Self.search(seen, named: freezes, deadline: ProcessInfo.processInfo.systemUptime + Self.budget).call
+        }
+        if let button = look(CallWindows.listed(Self.element(pid))) { return button }
+        // In case a panel floating over a full-screen app is not listed.
+        return freezes ? look(elsewhere[pid, default: .init()].windows(pid: pid)) : nil
+    }
+
+    private static func element(_ pid: pid_t) -> AXUIElement {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         // Left on: the meeting's speaker reading switches it on too, and switching it off makes Slack
         // drop its tree while a later dictation needs it again.
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        return app
+    }
+
+    /// The app's own mic button: one you can see, else the last one found, else in its windows on this
+    /// Space and its main window, then in all others (a call in its own window and Space while you dictate
+    /// in a full-screen app). An app that freezes out of view is only asked in the windows you can see.
+    /// `sure`: it is in the call's window.
+    private func micButton(pid: pid_t, in callApp: CallApps.App?, gen: Int) -> (Button, sure: Bool)? {
         Self.lastRead = (0, 0)
-        let here = CallWindows.listed(app)
+        if let button = buttonInView(pid: pid, in: callApp) { return (button, true) }
+        if callApp?.freezesOutOfView == true { return nil }
+        if let b = known[pid], let state = Self.state(b) { return ((b, state), true) }
+        let here = CallWindows.listed(Self.element(pid))
         var look = Self.search(here, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
         if let call = look.call { return (call, true) }
-        guard gen.map(isCurrent) ?? true else { return nil }
+        guard isCurrent(gen) else { return nil }
         let windows = elsewhere[pid, default: .init()].windows(pid: pid).filter { w in !here.contains { CFEqual($0, w) } }
         let far = Self.search(windows, deadline: ProcessInfo.processInfo.systemUptime + Self.budget)
         if let call = far.call { return (call, true) }
@@ -394,7 +438,9 @@ final class DictationMute {
     /// Reads each window breadth-first in full (within the time), those titled like a call first, and
     /// stops at the call's: one that is titled so or has a "Leave" button, with one mic button; or
     /// any with one button that names the mic. A window read only in part proves nothing but that.
-    private static func search(_ windows: [AXUIElement], deadline: TimeInterval) -> Look {
+    /// `named`: only a button that names the mic, or a switch that says just "Microphone" (Slack's huddle
+    /// and its floating panel: its main window has a "Leave huddle" too, and maybe a clip's "Mute").
+    private static func search(_ windows: [AXUIElement], named onlyNamed: Bool = false, deadline: TimeInterval) -> Look {
         var look = Look()
         var read = 0
         defer { lastRead = (lastRead.windows + windows.count, lastRead.elements + read) }
@@ -411,9 +457,10 @@ final class DictationMute {
                 guard AXUIElementCopyMultipleAttributeValues(e, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
                       let v = values as? [AnyObject], v.count == 7 else { continue }
                 let names = labels(v) ?? []
-                if let state = state(v) {
+                let isSwitch = CallMicButton.isSwitch(names)
+                if let state = state(v), onlyNamed || !isSwitch {
                     found.append((e, state))
-                    if names.contains(where: CallMicButton.namesMic) { named.append((e, state)) }
+                    if isSwitch || names.contains(where: CallMicButton.namesMic) { named.append((e, state)) }
                     continue
                 }
                 if names.contains(where: CallMicButton.leavesCall) { inCall = true }
@@ -421,6 +468,8 @@ final class DictationMute {
             }
             if named.count == 1 {
                 look.call = named[0]
+            } else if onlyNamed {
+                continue
             } else if found.count == 1, inCall, next == queue.count {
                 look.call = found[0]
             } else if found.count == 1 {

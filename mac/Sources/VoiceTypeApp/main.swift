@@ -8,7 +8,7 @@ import VoiceTypeCore
 //   scripts/test-audio.sh runs a clip through every language/translate mode.
 //   VoiceType --meeting <mic.wav> <system.wav> [modelsDir] [en|hi|auto]  (scripts/test-meeting.sh)
 //   VoiceType --corrections <text> [seconds]  (scripts/test-corrections.sh: learning from your edits)
-//   VoiceType --mute-call [seconds]  (mutes the call app's mic as a dictation would, then unmutes;
+//   VoiceType --mute-call [seconds] [times]  (mutes the call app's mic as a dictation would, then unmutes;
 //     VOICETYPE_TEST_CALL="us.zoom.xos 0 999" names the call app without a real call)
 //   VoiceType --call-screen [seconds]  (prints what a recording would read off the call app's window)
 // Set VOICETYPE_PROMPT="Term one, Term two" to test the whisper.cpp vocabulary prompt.

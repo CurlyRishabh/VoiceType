@@ -17,6 +17,7 @@ public enum CallMicButton {
     /// A button with a name for something else ("Mute Priya" with a title "Mute") is not the mic button.
     /// `help` (a tooltip, often a whole sentence) can match, but never rules a button out.
     public static func state(_ labels: [String], help: String? = nil, toggledOn: Bool? = nil) -> State? {
+        if let toggledOn, isSwitch(labels) { return toggledOn ? .live : .muted }
         var found: State?
         for label in labels + [help].compactMap({ $0 }) where label != help || found == nil {
             guard let s = state(of: label) else {
@@ -28,6 +29,12 @@ public enum CallMicButton {
         }
         guard let found else { return nil }
         return found == .live && toggledOn == true ? .muted : found
+    }
+
+    /// A switch named only after the mic, on while the mic is on: Slack's small floating huddle panel.
+    /// Another app's may be a setting, so only those known to have such a panel are asked for it.
+    public static func isSwitch(_ labels: [String]) -> Bool {
+        !labels.isEmpty && labels.allSatisfy { plain($0) == "microphone" }
     }
 
     /// A status line, not an action: "Microphone muted", "You are unmuted".
