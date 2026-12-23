@@ -267,6 +267,59 @@ public enum EchoFilter {
     }
 }
 
+/// Without headphones, scraps of the others' voices get past the echo canceller, and Whisper turns them
+/// into text: "Thank you.", "Okay.", or a sentence looping for a hundred words. What it wrote can't tell
+/// them from speech (a made-up "Thank you." came back 100% certain), but the sound can: the canceller
+/// took nearly all of that stretch of the mic out, and what is left lies under the others' voices.
+public enum MicLeak {
+    /// Only a few words, or a loop, are judged: a sentence of yours is never dropped.
+    public static let maxWords = 4
+    /// The canceller took at least this many times the power of what is left out (10 dB; 17 to 34 dB in the
+    /// 27 made-up lines of two calls). With headphones it takes nothing out, so no line of yours is dropped.
+    static let minRemoved: Float = 10
+    /// At most this share of the stretch still has sound after it...
+    public static let maxOpen = 0.45
+    /// ...at least this share of that sound is while the others talk...
+    public static let minUnder = 0.8
+    /// ...and it is never loud (-30 dB) for this many frames in a row (150 ms): a clear "Okay." of yours is.
+    static let maxLoudRun = 5
+    static let frame = sampleRate * 3 / 100
+    /// Squared levels: sound left on the mic (-50 dB), and the others talking (-40 dB).
+    static let heard: Float = 1e-5, talking: Float = 1e-4, clear: Float = 1e-3
+    /// The others' voices reach the mic a little later than their recording: frames either side.
+    static let spread = 4
+
+    /// Worth a look at the sound: a few words, or a loop.
+    public static func isSuspect(_ text: String) -> Bool {
+        let words = EchoFilter.words(text)
+        return words.count <= maxWords || Double(Set(words).count) < 0.4 * Double(words.count)
+    }
+
+    /// The same stretch of `raw`, the mic as recorded, `mine`, the mic after the echo canceller, and
+    /// `theirs`, the others' audio.
+    public static func isLeak(raw: [Float], mine: [Float], theirs: [Float]) -> Bool {
+        func power(_ s: [Float]) -> Float { s.reduce(0) { $0 + $1 * $1 } }
+        let n = mine.count / frame
+        guard n > 0, power(raw) >= minRemoved * power(mine) else { return false }
+        func level(_ s: [Float], _ i: Int) -> Float {
+            guard (i + 1) * frame <= s.count else { return 0 } // `theirs` may end earlier: nobody talks there
+            var sum: Float = 0
+            for k in (i * frame)..<((i + 1) * frame) { sum += s[k] * s[k] }
+            return sum / Float(frame)
+        }
+        let loud = (0..<n).map { level(theirs, $0) > talking }, left = (0..<n).map { level(mine, $0) }
+        var run = 0
+        for level in left {
+            run = level > clear ? run + 1 : 0
+            if run >= maxLoudRun { return false }
+        }
+        let open = left.indices.filter { left[$0] > heard }
+        let under = open.filter { loud[max(0, $0 - spread)...min(n - 1, $0 + spread)].contains(true) }
+        return Double(open.count) <= maxOpen * Double(n) && Double(under.count) >= minUnder * Double(open.count)
+            && loud.contains(true)
+    }
+}
+
 /// Whisper output for one meeting chunk -> what is kept. Dictation's filter judges a whole recording;
 /// a meeting needs the same judgement per chunk, or the near-silence phrases never get caught.
 public enum MeetingTextFilter {
