@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         scratchpad.onSaveFailed = { [weak self] in
             self?.meetingNotice(.init(text: "Couldn’t save the Scratchpad. Copy your note somewhere safe", seconds: 10))
         }
+        // Only here: a second copy, which quits above, must not touch the files of the one running.
+        ProtectedData.whenReadable { [weak self] in self?.history.load(); self?.scratchpad.load() }
 
         meetings.onPhase = { [weak self] in self?.meetingPhase($0) }
         meetings.onTick = { [weak self] in self?.updateMeetingBar() }

@@ -350,6 +350,30 @@ final class ModelStore {
     }
 }
 
+/// The files macOS keeps closed while the Mac is locked. VoiceType can be started then (an update, a
+/// script), so what is in them is read at the unlock.
+enum ProtectedData {
+    static func file(_ name: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("VoiceType")
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent(name)
+    }
+
+    static var isReadable: Bool { NSApplication.shared.isProtectedDataAvailable }
+
+    /// Now, or once the Mac is unlocked.
+    static func whenReadable(_ load: @escaping () -> Void) {
+        if isReadable { return load() }
+        Diagnostics.log("started on a locked Mac: History and the scratchpad are read when it's unlocked")
+        var token: NSObjectProtocol?
+        token = NotificationCenter.default.addObserver(forName: .NSApplicationProtectedDataDidBecomeAvailable, object: nil, queue: .main) { _ in
+            token.map(NotificationCenter.default.removeObserver)
+            token = nil
+            load()
+        }
+    }
+}
+
 /// Local-only transcript history (JSON in the sandbox container).
 final class HistoryStore: ObservableObject {
     struct Item: Codable, Identifiable, Hashable {
@@ -367,56 +391,21 @@ final class HistoryStore: ObservableObject {
     }
 
     @Published private(set) var items: [Item] = []
-    private let file: URL
+    private let list = SavedList(file: ProtectedData.file("history.json"), newest: \Item.date, log: { Diagnostics.log($0) })
     private let maxItems = 500
+    /// False until the Mac is unlocked: nothing is saved over what couldn't be read yet.
+    private var loaded = false
     /// Saving failed (disk full…); told once until a save works again.
     private var saveFailed = false
-    /// A history file that couldn't be read or set aside: never saved over this session.
-    private var readOnly = false
     /// Saving History failed (the reason); shown to the user once.
     var onSaveFailed: ((String) -> Void)?
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("VoiceType")
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        file = base.appendingPathComponent("history.json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        // A damaged file used to load as empty and be saved over with the next dictation, losing it all.
-        guard let data = try? Data(contentsOf: file) else { setAside("couldn't be read"); return }
-        guard let (loaded, dropped) = SafeJSON.decodeArray(Item.self, from: data) else { setAside("isn't valid"); return }
-        items = loaded
-        if dropped > 0 {
-            keepCopy("\(dropped) unreadable entr\(dropped == 1 ? "y" : "ies") skipped")
-            if !readOnly { save() } // the readable entries, so the next launch doesn't copy it again
-        }
-    }
-
-    /// Moves an unreadable history file out of the way (kept next to it), so saving starts afresh.
-    private func setAside(_ why: String) {
-        let copy = damagedCopyURL()
-        do {
-            try FileManager.default.moveItem(at: file, to: copy)
-            Diagnostics.log("history: history.json \(why); moved to \(copy.lastPathComponent)")
-        } catch {
-            readOnly = true
-            Diagnostics.log("history: history.json \(why) and couldn't be moved (\(error.localizedDescription)); not saving over it")
-        }
-    }
-
-    /// Some entries were dropped: the original stays next to it before it's saved over.
-    private func keepCopy(_ why: String) {
-        let copy = damagedCopyURL()
-        if (try? FileManager.default.copyItem(at: file, to: copy)) != nil {
-            Diagnostics.log("history: \(why); original kept as \(copy.lastPathComponent)")
-        } else {
-            readOnly = true
-            Diagnostics.log("history: \(why) and the original couldn't be copied; not saving over it")
-        }
-    }
-
-    private func damagedCopyURL() -> URL {
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        return file.deletingLastPathComponent().appendingPathComponent("history-unreadable-\(stamp).json")
+    func load() {
+        guard !loaded else { return }
+        loaded = true
+        let early = items
+        items = Array((early + list.load()).prefix(maxItems))
+        if !early.isEmpty { save() }
     }
 
     func add(_ item: Item) {
@@ -429,17 +418,16 @@ final class HistoryStore: ObservableObject {
 
     func clearAll() {
         items = []
-        try? FileManager.default.removeItem(at: file)
-        if !FileManager.default.fileExists(atPath: file.path) { readOnly = false }
+        list.clear()
     }
 
     private func save() {
-        guard !readOnly else {
-            if !saveFailed { saveFailed = true; onSaveFailed?("history.json can’t be replaced") }
+        guard loaded else {
+            if ProtectedData.isReadable { load() } // it saves these too
             return
         }
         do {
-            try JSONEncoder().encode(items).write(to: file, options: [.atomic, .completeFileProtection])
+            try list.save(items)
             saveFailed = false
         } catch {
             Diagnostics.log("history: couldn't save (\(error.localizedDescription))")
