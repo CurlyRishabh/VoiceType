@@ -25,6 +25,21 @@ import Testing
         #expect(learn("send this draft to Shashi", "send this draft to ShashiSasi", before: "").isEmpty)
         #expect(learn("ping Rishabh today", "ping Rish today", before: "").isEmpty)
     }
+    /// Learned once, "hai" came out as "hai.a" 186 times in one meeting.
+    @Test func slipOfTheKeysNotLearned() {
+        for now in ["ye theek hai.a", "ye theek hai.a kal", "ye theek hai,kal"] {
+            let typed = now.hasSuffix(" kal") ? "ye theek hai kal" : "ye theek hai"
+            let r = CorrectionLearner.analyze(typed: typed, before: "", after: "", now: now, isWord: { _ in false })
+            #expect(r.isEmpty, "\(now)")
+        }
+        #expect(!CorrectionLearner.isRespelling(["thek", "hai"], ["theek", "hai.a"], isWord: { _ in false }))
+        #expect(!CorrectionLearner.isRespelling(["thek", "hai", "kal"], ["theek", "hai.kal"], isWord: { _ in false }))
+        // Joined by a mark: the next sentence, or a name. Asked, never learned by itself.
+        for (old, new) in [(["hai", "kal"], "hai.kal"), (["node", "js"], "node.js")] {
+            #expect(!CorrectionLearner.isRespelling(old, [new], isWord: { _ in false }), "\(new)")
+            #expect(CorrectionLearner.suggestedEntry(old, [new], known: PersonalDictionary([]), isWord: { _ in false }) != nil, "\(new)")
+        }
+    }
     @Test func cutShortNotLearned() { #expect(learn("Thanks Rishab for the fix.", "Thanks Rish for the fix.").isEmpty) }
     @Test func namesCheckedInLowerCase() {
         // The macOS checker accepts most capitalised names; only the lower-case form is asked.
