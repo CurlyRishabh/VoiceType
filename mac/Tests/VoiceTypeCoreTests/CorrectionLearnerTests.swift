@@ -34,11 +34,16 @@ import Testing
         }
         #expect(!CorrectionLearner.isRespelling(["thek", "hai"], ["theek", "hai.a"], isWord: { _ in false }))
         #expect(!CorrectionLearner.isRespelling(["thek", "hai", "kal"], ["theek", "hai.kal"], isWord: { _ in false }))
-        // Joined by a mark: the next sentence, or a name. Asked, never learned by itself.
-        for (old, new) in [(["hai", "kal"], "hai.kal"), (["node", "js"], "node.js")] {
-            #expect(!CorrectionLearner.isRespelling(old, [new], isWord: { _ in false }), "\(new)")
-            #expect(CorrectionLearner.suggestedEntry(old, [new], known: PersonalDictionary([]), isWord: { _ in false }) != nil, "\(new)")
+        // Two words joined by a mark: most likely the next sentence. Asked, never learned by itself.
+        let joined = CorrectionLearner.analyze(typed: "theek hai kal", before: "", after: "", now: "theek hai.kal", isWord: { _ in false })
+        #expect(joined.auto.isEmpty && joined.ask == [.init("hai kal", "hai.kal")])
+    }
+    @Test func dottedNameLearned() {
+        for (from, to) in [("node js", "node.js"), ("next js", "Next.js"), ("socket io", "socket.io"), ("rexera com", "rexera.com")] {
+            #expect(learn("we use \(from) here", "we use \(to) here") == ["\(from)→\(to)"])
         }
+        #expect(learn("ye theek hai", "ye theek hai.js").isEmpty) // a word grew an ending: a slip
+        #expect(learn("we use node js here", "we use node,js here").isEmpty)
     }
     @Test func cutShortNotLearned() { #expect(learn("Thanks Rishab for the fix.", "Thanks Rish for the fix.").isEmpty) }
     @Test func namesCheckedInLowerCase() {

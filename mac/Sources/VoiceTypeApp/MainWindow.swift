@@ -601,12 +601,16 @@ private struct DictionaryView: View {
                 Spacer(minLength: 0)
             } else {
                 List {
-                    ForEach(model.entries, id: \.self) { e in
+                    ForEach(model.entries.reversed(), id: \.self) { e in // newest first
                         HStack {
                             Text(e.from)
                             Image(systemName: "arrow.right").foregroundColor(.secondary).accessibilityHidden(true)
                             Text(e.to).bold()
                             Spacer()
+                            if AppSettings.isLearned(e) {
+                                Text("Learned").font(.system(size: 12)).foregroundColor(.secondary)
+                                    .help("Added by itself, from a word you fixed after dictating")
+                            }
                             Button(role: .destructive) {
                                 save(AppSettings.dictionary.minus(e.from))
                                 AppSettings.unlearn([e]) // not learned again from your edits

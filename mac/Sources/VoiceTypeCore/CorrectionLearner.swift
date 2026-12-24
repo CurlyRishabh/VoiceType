@@ -135,10 +135,10 @@ public enum CorrectionLearner {
         if long.count - short.count >= 3, long.hasPrefix(short) || long.hasSuffix(short) { return false }
         // Cut short ("Rishab" → "Rish"): a word being retyped, caught halfway.
         if f.count > t.count, f.hasPrefix(t) { return false }
-        // A mark inside a word that wasn't there: a slip of the keys ("hai" → "hai.a"), the next sentence
-        // typed without a space ("hai kal" → "hai.kal"), or a name ("node js" → "node.js"). Never learned
-        // by itself; the last two are asked.
-        if new.contains(where: hasInnerMark), !old.contains(where: hasInnerMark) { return false }
+        // A mark inside a word that wasn't there: a slip of the keys ("hai" → "hai.a") or the next sentence
+        // typed without a space ("hai kal" → "hai.kal", which is asked). Only a name that ends like one
+        // ("node js" → "node.js") is learned by itself.
+        if new.contains(where: hasInnerMark), !old.contains(where: hasInnerMark), !isDottedName(old, new) { return false }
         // A word plus or minus a grammatical ending ("fix" → "fixes", "walked" → "walk").
         if isGrammaticalInflection(f, t) { return false }
         // Real words are never respelled into a name: every later "her" would become "Hersh", every
@@ -150,6 +150,14 @@ public enum CorrectionLearner {
     private static let marks: Set<Character> = [".", ",", ";", ":", "!", "?", "/", "\\", "।"]
 
     private static func hasInnerMark(_ word: String) -> Bool { word.dropFirst().dropLast().contains(where: marks.contains) }
+
+    private static let nameEndings: Set<String> = ["js", "ts", "py", "io", "ai", "com", "net", "org", "dev"]
+
+    /// The same words joined by dots into a product or site name: "node js" → "node.js".
+    private static func isDottedName(_ old: [String], _ new: [String]) -> Bool {
+        guard old.count > 1, new.count == 1, let last = old.last else { return false }
+        return nameEndings.contains(last.lowercased()) && old.joined(separator: ".").lowercased() == new[0].lowercased()
+    }
 
     /// One of the words is now itself, a mark, and more.
     private static func isRunOn(_ old: [String], _ new: [String]) -> Bool {

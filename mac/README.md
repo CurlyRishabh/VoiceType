@@ -259,6 +259,10 @@ so it hears them correctly instead of "CASI QC agent" or "charge B". This applie
 English engine (choose it as the English engine in Settings to use it for English too). Moonshine
 and the sherpa-onnx Whisper can't take a prompt; the Dictionary still fixes their output afterwards.
 
+**It fills itself.** Fix a name after dictating it ("Rishab" → "Rishabh") and VoiceType adds the fix,
+with Undo. The Dictionary page shows the newest entries first and marks the ones it added "Learned".
+Replacing an ordinary word ("lean" → "liens") asks first, because it would change that word everywhere.
+
 **So do the names on your screen.** When you start dictating, VoiceType reads the names in the
 window you're dictating into: who you're messaging (the window title), people in the conversation,
 names in the text around the cursor. They're added to that prompt, so "Kritant" is written as on
