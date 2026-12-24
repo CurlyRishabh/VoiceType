@@ -25,6 +25,26 @@ import Testing
         #expect(learn("send this draft to Shashi", "send this draft to ShashiSasi", before: "").isEmpty)
         #expect(learn("ping Rishabh today", "ping Rish today", before: "").isEmpty)
     }
+    /// Learned once, "hai" came out as "hai.a" 186 times in one meeting.
+    @Test func slipOfTheKeysNotLearned() {
+        for now in ["ye theek hai.a", "ye theek hai.a kal", "ye theek hai,kal"] {
+            let typed = now.hasSuffix(" kal") ? "ye theek hai kal" : "ye theek hai"
+            let r = CorrectionLearner.analyze(typed: typed, before: "", after: "", now: now, isWord: { _ in false })
+            #expect(r.isEmpty, "\(now)")
+        }
+        #expect(!CorrectionLearner.isRespelling(["thek", "hai"], ["theek", "hai.a"], isWord: { _ in false }))
+        #expect(!CorrectionLearner.isRespelling(["thek", "hai", "kal"], ["theek", "hai.kal"], isWord: { _ in false }))
+        // Two words joined by a mark: most likely the next sentence. Asked, never learned by itself.
+        let joined = CorrectionLearner.analyze(typed: "theek hai kal", before: "", after: "", now: "theek hai.kal", isWord: { _ in false })
+        #expect(joined.auto.isEmpty && joined.ask == [.init("hai kal", "hai.kal")])
+    }
+    @Test func dottedNameLearned() {
+        for (from, to) in [("node js", "node.js"), ("next js", "Next.js"), ("socket io", "socket.io"), ("rexera com", "rexera.com")] {
+            #expect(learn("we use \(from) here", "we use \(to) here") == ["\(from)→\(to)"])
+        }
+        #expect(learn("ye theek hai", "ye theek hai.js").isEmpty) // a word grew an ending: a slip
+        #expect(learn("we use node js here", "we use node,js here").isEmpty)
+    }
     @Test func cutShortNotLearned() { #expect(learn("Thanks Rishab for the fix.", "Thanks Rish for the fix.").isEmpty) }
     @Test func namesCheckedInLowerCase() {
         // The macOS checker accepts most capitalised names; only the lower-case form is asked.

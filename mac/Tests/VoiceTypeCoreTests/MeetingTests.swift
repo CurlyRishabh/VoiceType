@@ -184,6 +184,44 @@ private func seg(_ start: Double, _ end: Double, _ ch: MeetingChannel, _ text: S
     }
 }
 
+@Suite struct MicLeakTests {
+    /// Two seconds of a steady level, on (1) or off (0) per tenth of a second.
+    func sound(_ on: (Int) -> Bool, level: Float) -> [Float] {
+        (0..<20).flatMap { i in (0..<(sampleRate / 10)).map { k in on(i) ? (k % 2 == 0 ? level : -level) : 0 } }
+    }
+    var talking: [Float] { sound({ _ in true }, level: 0.1) }
+    /// What the canceller leaves of them: a scrap now and then.
+    var scraps: [Float] { sound({ $0 % 7 == 0 }, level: 0.02) }
+    /// The mic as recorded on speakers: the others, and you on top.
+    func onSpeakers(_ mine: [Float]) -> [Float] { zip(talking, mine).map { 0.5 * $0 + $1 } }
+
+    @Test func onlyAFewWordsOrALoopAreJudged() {
+        for text in ["Thank you.", "Okay.", "Who am I?", "The train is late today. The train is late today. The train is late today."] {
+            #expect(MicLeak.isSuspect(text), "\(text)")
+        }
+        #expect(!MicLeak.isSuspect("I will send it after the call."))
+    }
+    @Test func scrapsUnderTheOthersDropped() {
+        #expect(MicLeak.isLeak(raw: onSpeakers(scraps), mine: scraps, theirs: talking))
+        #expect(!MicLeak.isLeak(raw: [], mine: [], theirs: []))
+    }
+    @Test func yourWordsStay() {
+        func stays(_ mine: [Float], theirs: [Float]) -> Bool { !MicLeak.isLeak(raw: onSpeakers(mine), mine: mine, theirs: theirs) }
+        // A reply over them: your voice fills the stretch.
+        #expect(stays(sound({ $0 % 5 != 0 }, level: 0.05), theirs: talking))
+        // A clear, short "Okay." over them, most of the stretch silent: 0.2 s at -26 dB.
+        #expect(stays(sound({ (8..<10).contains($0) }, level: 0.05), theirs: talking))
+        // A short "Yes." in their pause, with silence around it.
+        #expect(stays(sound({ (10..<14).contains($0) }, level: 0.05), theirs: sound({ $0 < 5 }, level: 0.1)))
+        // Their recording ends early: nothing says they talk under it.
+        #expect(stays(sound({ $0 == 8 || $0 == 11 }, level: 0.02), theirs: Array(talking.prefix(1600))))
+        // Nobody else talks.
+        #expect(stays(scraps, theirs: sound({ _ in false }, level: 0)))
+        // With headphones the canceller takes nothing out: even a very quiet "Mm-hmm." stays.
+        #expect(!MicLeak.isLeak(raw: scraps, mine: scraps, theirs: talking))
+    }
+}
+
 @Suite struct MeetingTextFilterTests {
     func t(_ text: String, _ s: Double = 0, _ e: Double = 2) -> TimedText { TimedText(text: text, start: s, end: e) }
     func clean(_ segs: [TimedText], _ speech: Int, _ prev: MeetingTextFilter.Previous? = nil, start: Double = 20, end: Double = 25) -> [TimedText] {

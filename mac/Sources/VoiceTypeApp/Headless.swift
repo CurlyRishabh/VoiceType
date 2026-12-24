@@ -294,16 +294,21 @@ enum Headless {
         dispatchMain()
     }
 
-    /// Mutes the call app's mic as a dictation would, waits, then unmutes (prints each step).
+    /// Mutes the call app's mic as a dictation would, waits, then unmutes (prints each step); `times`
+    /// dictations, as far apart as they are long.
     static func muteCall(_ all: [String]) -> Never {
         let seconds = all.count > 2 ? Double(all[2]) ?? 2 : 2
         DictationMute.echo = true
         let mute = DictationMute()
-        mute.begin(speakers: false, callMic: true, speakersAfter: 0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            mute.end(wait: true)
-            exit(0)
+        func dictate(_ times: Int) {
+            mute.begin(speakers: false, callMic: true, speakersAfter: 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                mute.end(wait: true)
+                guard times > 1 else { exit(0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { dictate(times - 1) }
+            }
         }
+        dictate(all.count > 3 ? Int(all[3]) ?? 1 : 1)
         dispatchMain()
     }
 

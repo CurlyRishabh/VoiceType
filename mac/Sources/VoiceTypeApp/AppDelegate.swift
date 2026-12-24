@@ -516,7 +516,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             AppSettings.dictionary = dict
             Diagnostics.log("learned \(entries.count) dictionary entr\(entries.count == 1 ? "y" : "ies")")
             let added = dict.entries.filter { !before.entries.contains($0) }
-            let names = entries.map { "“\($0.to)”" }.joined(separator: ", ")
+            AppSettings.markLearned(added)
+            // One fix shows what it changes: “hai” → “hai.a” is plainly a slip, “hai.a” alone wasn't.
+            let names = entries.count == 1 ? "“\(entries[0].from)” → “\(entries[0].to)”"
+                : entries.map { "“\($0.to)”" }.joined(separator: ", ")
             let undo = { [weak self] in
                 // Back to exactly what it was, unless the Dictionary was edited since (then only this lesson
                 // is taken back). Either way it isn't learned again.

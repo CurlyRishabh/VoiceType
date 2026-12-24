@@ -86,7 +86,9 @@ In Settings → Speech model, use **Change…** to import a different model or *
     presses the app's own mute button (through Accessibility) and presses it again when you stop,
     so the call doesn't hear what you dictate. Already muted, or unmuted yourself meanwhile: left
     as it is. When it can't tell the call's button from a video's *Mute*, it says so and asks you
-    to check. Calls in a browser are not muted. A quick tap of the key changes nothing: both start
+    to check. Slack doesn't redraw a huddle window you can't see, so VoiceType then uses Slack's
+    small floating huddle panel; with neither in view your mic is left on, and it tells you.
+    Calls in a browser are not muted. A quick tap of the key changes nothing: both start
     once the recording is kept (a hold or hands-free).
 * No fn key (most external keyboards)? Settings → Dictation key → **Right ⌥**, or **⌥ Space**
   (⌥ Space needs no Input Monitoring permission).
@@ -161,7 +163,10 @@ afterwards.
   is left while the others talk is muted unless it is louder than that echo usually is, which is
   you. On a 19-minute Teams call on laptop speakers, words of the others under Me went from 91 to 8,
   and 104 of 180 words said over someone louder were kept, not 2. What you say much more quietly
-  than the speakers is lost. `mic.wav` stays as recorded. After that, a Me line is still dropped when at least 80 % of its words are runs of three or more words that the others said
+  than the speakers is lost. `mic.wav` stays as recorded. Whisper can still turn scraps of what is
+  left into words ("Thank you.", or one sentence looping): a line of up to four words, or a loop, is
+  dropped when the filter took nearly all of that stretch out and what is left is never loud and lies
+  under the others. With headphones nothing is dropped this way. After that, a Me line is still dropped when at least 80 % of its words are runs of three or more words that the others said
   *during that line* (short lines: only an exact copy said at the same moment, so mirrored replies
   like "Good morning." – "Good morning." stay). Replies that merely share common words with a long
   turn ("I think we can do that") stay. Settings → Meetings → *Remove echo when not using
@@ -253,6 +258,10 @@ your Dictionary (e.g. `Cassie QC agent`, `ChargeBee`) are given to Whisper as a 
 so it hears them correctly instead of "CASI QC agent" or "charge B". This applies to the Hindi +
 English engine (choose it as the English engine in Settings to use it for English too). Moonshine
 and the sherpa-onnx Whisper can't take a prompt; the Dictionary still fixes their output afterwards.
+
+**It fills itself.** Fix a name after dictating it ("Rishab" → "Rishabh") and VoiceType adds the fix,
+with Undo. The Dictionary page shows the newest entries first and marks the ones it added "Learned".
+Replacing an ordinary word ("lean" → "liens") asks first, because it would change that word everywhere.
 
 **So do the names on your screen.** When you start dictating, VoiceType reads the names in the
 window you're dictating into: who you're messaging (the window title), people in the conversation,

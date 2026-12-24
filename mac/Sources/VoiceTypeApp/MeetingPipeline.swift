@@ -372,7 +372,7 @@ final class MeetingPipeline {
         let (kept, next) = MeetingTextFilter.clean(r.segments, speechMillis: job.plan.speechSamples * 1000 / sampleRate,
                                                    previous: previous[job.channel], start: job.start, end: job.end)
         previous[job.channel] = next
-        guard !kept.isEmpty else { return }
+        guard !kept.isEmpty, !isLeak(kept, job) else { return }
         if !r.language.isEmpty, r.language != "auto" { lastLanguage[job.channel] = r.language }
         if !r.language.isEmpty, !languages.contains(r.language) { languages.append(r.language) }
         let before = segments.count
@@ -387,6 +387,16 @@ final class MeetingPipeline {
         let w = words
         onWords?(w)
         if segments.count > before { onSegments?(Array(segments[before...])) }
+    }
+
+    /// Scraps of the others' voices on the mic, not you (`MicLeak`).
+    private func isLeak(_ kept: [TimedText], _ job: Job) -> Bool {
+        guard config.cancelEcho, job.channel == .me, MicLeak.isSuspect(kept.map(\.text).joined(separator: " ")),
+              let raw = WavReader(url: config.folder.appendingPathComponent(MeetingChannel.me.fileName))?.read(job.plan.range),
+              let mine = reader(.me, job.file)?.read(job.plan.range),
+              let theirs = reader(.others, config.folder.appendingPathComponent(MeetingChannel.others.fileName))?.read(job.plan.range)
+        else { return false }
+        return MicLeak.isLeak(raw: raw, mine: mine, theirs: theirs)
     }
 
     private func checkDone() {

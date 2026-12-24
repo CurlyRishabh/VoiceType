@@ -16,6 +16,7 @@ enum Key {
     static let dictionary = "dictionary"
     static let snippets = "snippets"            // JSON [Snippet]; absent = the starter ones
     static let unlearned = "unlearned_fixes"     // learned fixes you undid or deleted: never learned again
+    static let learned = "learned_fixes"         // entries VoiceType added by itself: marked in the Dictionary
     static let sounds = "sounds_enabled"         // start/stop cues
     static let trigger = "trigger"              // fn | right_option | option_space
     static let handsFreeShortcut = "hands_free_shortcut" // ⇧⌥ Space toggles hands-free (off by default: double-tap the key)
@@ -142,16 +143,28 @@ enum AppSettings {
     /// Fixes learned from your edits that you then undid or deleted (like Wispr Flow, they aren't
     /// learned again; adding one by hand still works). The latest 500.
     static func isUnlearned(_ e: PersonalDictionary.Entry) -> Bool {
-        (d.stringArray(forKey: Key.unlearned) ?? []).contains(unlearnedKey(e))
+        (d.stringArray(forKey: Key.unlearned) ?? []).contains(fixKey(e))
     }
 
     static func unlearn(_ entries: [PersonalDictionary.Entry]) {
-        let keys = entries.map(unlearnedKey)
+        let keys = entries.map(fixKey)
         let kept = (d.stringArray(forKey: Key.unlearned) ?? []).filter { !keys.contains($0) }
         d.set(Array((kept + keys).suffix(500)), forKey: Key.unlearned)
+        d.set((d.stringArray(forKey: Key.learned) ?? []).filter { !keys.contains($0) }, forKey: Key.learned)
     }
 
-    private static func unlearnedKey(_ e: PersonalDictionary.Entry) -> String { "\(e.from.lowercased())\t\(e.to.lowercased())" }
+    /// Entries added without asking: the Dictionary page marks them, so a wrong one is easy to find.
+    static func isLearned(_ e: PersonalDictionary.Entry) -> Bool {
+        (d.stringArray(forKey: Key.learned) ?? []).contains(fixKey(e))
+    }
+
+    static func markLearned(_ entries: [PersonalDictionary.Entry]) {
+        let keys = entries.map(fixKey)
+        let kept = (d.stringArray(forKey: Key.learned) ?? []).filter { !keys.contains($0) }
+        d.set(Array((kept + keys).suffix(500)), forKey: Key.learned)
+    }
+
+    private static func fixKey(_ e: PersonalDictionary.Entry) -> String { "\(e.from.lowercased())\t\(e.to.lowercased())" }
 
     /// `style` comes from the app being typed in (Styles screen); nil = instant rules only.
     static func cleanup(startsSentence: Bool, endsSentence: Bool, polishAvailable: Bool, style: PolishStyle?) -> CleanupSettings {

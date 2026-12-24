@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import VoiceTypeCore
 
@@ -58,5 +59,59 @@ struct CallMicButtonTests {
                       "Mute audio", "Turn off audio"] {
             #expect(CallMicButton.state([label]) == nil, "\(label)")
         }
+    }
+
+    /// Slack's floating huddle panel: a switch that is on while the mic is on.
+    @Test func readsMicSwitch() {
+        #expect(CallMicButton.state(["Microphone", "Microphone"], toggledOn: true) == .live)
+        #expect(CallMicButton.state(["Microphone"], toggledOn: false) == .muted)
+        #expect(CallMicButton.isSwitch(["Microphone"]))
+        // Without a value, or named after something else too, it says nothing.
+        #expect(CallMicButton.state(["Microphone"]) == nil)
+        #expect(CallMicButton.state(["Microphone settings"], toggledOn: true) == nil)
+        #expect(!CallMicButton.isSwitch(["Microphone", "Mute"]))
+        #expect(!CallMicButton.isSwitch([]))
+    }
+}
+
+struct SameCallTests {
+    @Test func teamsViewsOfOneCall() {
+        #expect(CallApps.sameCall("Daily | Microsoft Teams", "Meeting compact view | Daily | Microsoft Teams"))
+        #expect(!CallApps.sameCall("Daily | Microsoft Teams", "Meeting compact view | Retro | Microsoft Teams"))
+        #expect(!CallApps.sameCall("Daily | Acme | me@acme.com | Microsoft Teams", "Meeting compact view | Retro | Acme | me@acme.com | Microsoft Teams"))
+        #expect(!CallApps.sameCall("Microsoft Teams", "Meeting compact view | Microsoft Teams"))
+        #expect(!CallApps.sameCall("", ""))
+    }
+}
+
+struct WindowCoverTests {
+    private let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    private let huddle = CGRect(x: 60, y: 480, width: 360, height: 220)
+
+    private func shows(_ covers: [CGRect]) -> Bool { WindowCover.shows(huddle, on: [screen], under: covers) }
+
+    @Test func seenUnlessFullyCovered() {
+        #expect(shows([]))
+        #expect(!shows([screen]))
+        #expect(!shows([huddle]))
+        // A strip of it left on any side is enough.
+        #expect(shows([huddle.offsetBy(dx: 10, dy: 0)]))
+        #expect(shows([huddle.offsetBy(dx: 0, dy: -10)]))
+        #expect(shows([CGRect(x: 900, y: 0, width: 400, height: 400)]))
+    }
+
+    @Test func severalWindowsCoverTogether() {
+        let left = CGRect(x: 0, y: 400, width: 240, height: 400), right = CGRect(x: 240, y: 400, width: 400, height: 400)
+        #expect(shows([left]))
+        #expect(!shows([left, right]))
+        #expect(shows([left, right.offsetBy(dx: 5, dy: 0)])) // a gap between them
+    }
+
+    @Test func offScreenDoesNotShow() {
+        #expect(!WindowCover.shows(huddle.offsetBy(dx: -500, dy: 0), on: [screen], under: []))
+        #expect(!WindowCover.shows(huddle, on: [], under: []))
+        // On the second screen, and only the first one is covered.
+        let second = CGRect(x: 1728, y: 0, width: 1920, height: 1080)
+        #expect(WindowCover.shows(huddle.offsetBy(dx: 1728, dy: 0), on: [screen, second], under: [screen]))
     }
 }
