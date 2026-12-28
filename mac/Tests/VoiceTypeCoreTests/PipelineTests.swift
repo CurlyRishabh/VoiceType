@@ -255,6 +255,13 @@ struct AudioLogicTests {
         #expect(p.count <= WhisperPrompt.maxCharacters)
         #expect(WhisperPrompt.meeting([], hinglish: true) == WhisperPrompt.hinglish)
         #expect(WhisperPrompt.isEcho("Tu screen share kar de, main check karta hoon.", prompt: p))
+        // Read back, then trailing off: not what anybody said.
+        #expect(WhisperPrompt.isEcho("Haan bhai, main bol raha tha ki ye issue kal tak ba ba.", prompt: p))
+        #expect(WhisperPrompt.isEcho("Haan bhai, main bol raha tha ki ye issue kal tak ba ba ba ba ba ba.", prompt: p))
+        // It starts like many a real sentence.
+        #expect(!WhisperPrompt.isEcho("Haan bhai, main bol raha tha ki PR merge karo.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Haan bhai, main bol raha tha ki ye deploy karna hai.", prompt: p))
+        #expect(!WhisperPrompt.isEcho("Haan bhai, main bol raha tha ki invoice ka kaam ho gaya hai aur report bhi bhej di.", prompt: p))
         // Short everyday lines of the style said for real are not the prompt read back (they would be
         // decoded again without it, and so translated).
         #expect(!WhisperPrompt.isEcho("Theek hai, phir call karte hain.", prompt: p))
