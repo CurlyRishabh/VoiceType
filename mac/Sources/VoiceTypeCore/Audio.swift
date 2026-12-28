@@ -303,12 +303,12 @@ public enum WhisperPrompt {
         var prompt = prompt
         if let r = prompt.range(of: hinglish) {
             // Read back from the Hinglish style (a few of its words in a row), or from the glossary.
-            let said = normalize(text)
             // 7+ words: shorter lines of the style ("theek hai, phir call karte hain") are also said for real.
-            // Also when it trails off into something else ("Haan bhai, main bol raha tha ki ye issue kal tak ba ba").
-            let words = said.split(separator: " "), style = " " + normalize(hinglish) + " "
-            let most = max(7, Int((0.7 * Double(words.count)).rounded(.up)))
-            if words.count >= most, (0...(words.count - most)).contains(where: { style.contains(" " + words[$0..<($0 + most)].joined(separator: " ") + " ") }) { return true }
+            // Also when it trails off into something else ("Haan bhai, main bol raha tha ki ye issue kal tak ba ba"):
+            // 9+ words of it in a row, as "haan bhai, main bol raha tha ki ye" can start a real sentence.
+            let said = HallucinationFilter.collapseRepeats(normalize(text)).split(separator: " ")
+            let run = max(7, min(9, said.count), Int((0.7 * Double(said.count)).rounded(.up))), style = " \(normalize(hinglish)) "
+            if said.count >= run, (0...(said.count - run)).contains(where: { style.contains(" \(said[$0..<($0 + run)].joined(separator: " ")) ") }) { return true }
             prompt.removeSubrange(r)
         }
         let terms = prompt.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty }

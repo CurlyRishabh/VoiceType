@@ -160,15 +160,16 @@ afterwards.
 * **Echo without headphones.** The mic also hears the others through the speakers. What the
   speakers played is known (`system.wav`), so it is taken out of the mic before transcribing, as call
   apps do: an adaptive filter learns the way from the speakers to the mic and subtracts it. What is
-  left while the others talk is muted, unless it is louder than that echo usually is and doesn't rise
-  and fall with it: that is you. Speakers that distort leave loud scraps of the others too, and those
-  follow the others' voices; yours doesn't. On a 19-minute Teams call on laptop speakers, words of the
+  left while the others talk is muted, unless it is louder than that echo usually is and doesn't move
+  from pitch to pitch as the others do: that is you. Speakers that distort leave loud scraps of the
+  others too, and those follow the others' voices; yours doesn't. On a 19-minute Teams call on laptop speakers, words of the
   others under Me went from 91 to 8, and 104 of 180 words said over someone louder were kept, not 2.
   What you say much more quietly than the speakers is lost. `mic.wav` stays as recorded. Whisper can
   still turn scraps of what is left into words ("Thank you.", or one sentence looping): a line of up to
   four words, or a loop, is dropped when the filter took nearly all of that stretch out and what is
-  left is never loud and lies under the others. With headphones the filter finds nothing to take out
-  (under 3 dB), so within a few seconds the mic is left as recorded and nothing is dropped this way.
+  left is never loud and lies under the others. With headphones the echo the filter expects isn't in the
+  mic: within about a second the mic is left as recorded and nothing is dropped this way, also when you
+  put them on or take them off during the call.
   After that, a Me line is still dropped when at least 80 % of its words are runs of three or more
   words that the others said *during that line* (short lines: only an exact copy said at the same
   moment, so mirrored replies like "Good morning." – "Good morning." stay). Replies that merely share
