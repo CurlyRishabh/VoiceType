@@ -143,6 +143,10 @@ import Testing
         let out = clean(me.indices.map { $0 < on ? echo[$0] : me[$0] }, others: others)
         let late = 18 * sampleRate..<30 * sampleRate
         #expect(db(me[late]) - db(zip(out, me).map { $0 - $1 }[late]) > 60)
+        // Voices more like speech, where the expected echo looks real for a moment now and then.
+        let them = speech(30, seed: 101), mine = speech(30, seed: 1, level: 0.04), speakers = room(them)
+        let heard = clean(mine.indices.map { $0 < on ? speakers[$0] : mine[$0] }, others: them)
+        #expect(db(mine[late]) - db(zip(heard, mine).map { $0 - $1 }[late]) > 60)
     }
 
     /// Nobody else talking: the recording as it was. On headphones, both talking at once all the time
@@ -161,9 +165,10 @@ import Testing
 
     /// On headphones, both talking all the time: after a few seconds the mic is left as it is.
     @Test func headphonesLeaveTheMicAlone() {
-        let me = voice(12, seed: 3), out = clean(me, others: voice(12, seed: 4))
-        let late = 7 * sampleRate..<12 * sampleRate
-        #expect(db(me[late]) - db(zip(out, me).map { $0 - $1 }[late]) > 60)
+        for (me, others) in [(voice(12, seed: 3), voice(12, seed: 4)), (speech(30, seed: 1), speech(30, seed: 101))] {
+            let out = clean(me, others: others), late = 7 * sampleRate..<me.count
+            #expect(db(me[late]) - db(zip(out, me).map { $0 - $1 }[late]) > 60)
+        }
     }
 
     /// The way from the speakers to the mic changes (the laptop is moved): learned again in a few seconds,
@@ -175,6 +180,18 @@ import Testing
         let out = clean(mic, others: others)
         #expect(db(out[(8 * sampleRate)..<(9 * sampleRate)]) <= db(mic[(8 * sampleRate)..<(9 * sampleRate)]) + 0.1)
         #expect(db(mic[(11 * sampleRate)...]) - db(out[(11 * sampleRate)...]) > 40)
+    }
+
+    /// The sound moves to other speakers, which distort: what is usually left is learned again too.
+    @Test func followsAChangeToSpeakersThatDistort() {
+        let others = speech(24, seed: 1, on: 2.6)
+        let before = room(others), after = room(others.map { 0.08 * tanh(15 * $0) }, delay: 900, gain: 0.35)
+        let mic = Array(before[..<(10 * sampleRate)] + after[(10 * sampleRate)...])
+        let out = clean(mic, others: others)
+        for turn in [15.1, 18.1, 21.1] {
+            let theirs = Int(turn * 16000)..<Int((turn + 1.4) * 16000)
+            #expect(db(mic[theirs]) - db(out[theirs]) > 40, "at \(turn)")
+        }
     }
 
     @Test func bufferSizesDontMatter() {

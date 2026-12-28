@@ -49,7 +49,8 @@ public final class EchoCanceller {
     static let alike = 0.6
     /// How much of the echo the filter expects is really in the mic, averaged over about 1.5 s: all of it
     /// (0.96 and up for 99 % of the time, on the same calls) from the speakers, also while you talk; on
-    /// headphones none (0, give or take 0.6). Below this the mic is left alone.
+    /// headphones none (0, give or take 0.6). Below this, or above it for less than `minRun` blocks (too
+    /// short to be told from you, so it would only cut into your words), the mic is left alone.
     static let present = 0.8, presentRate = 0.02
     /// Blocks of echo until the filter knows the way from the speakers (about 5 s).
     static let settling = 150
@@ -68,6 +69,8 @@ public final class EchoCanceller {
     private var oldReference = [Double](repeating: 0, count: n)
     /// The echo the filter expects, and how much of it was found in the mic (running means, as power).
     private var expected = 0.0, found = 0.0
+    /// Blocks in a row in which enough of it was found.
+    private var present = 0
     /// Blocks the filter made worse lately, less those it didn't.
     private var worse = 0
 
@@ -126,7 +129,8 @@ public final class EchoCanceller {
         let heard = echo.reduce(0) { $0 + $1 * $1 }, scale = heard > power ? (power / heard).squareRoot() : 1
         expected += Self.presentRate * (scale * scale * heard - expected)
         found += Self.presentRate * (scale * zip(mic, echo).reduce(0) { $0 + $1.0 * $1.1 } - found)
-        let speakers = found > Self.present * expected, asItIs = left > power || !speakers
+        present = found > Self.present * expected ? present + 1 : 0
+        let speakers = present >= Self.minRun, asItIs = left > power || !speakers
         if asItIs { error = mic }
         worse = left > 1.1 * power ? worse + 1 : max(0, worse - 1)
         if worse >= 16 { forget() }
@@ -233,11 +237,14 @@ public final class EchoCanceller {
         return (error, echo)
     }
 
+    /// As at the start: another way from the speakers also leaves other echo.
     private func forget() {
         for i in hr.indices { hr[i] = 0; hi[i] = 0; c[i] = 1 }
         worse = 0
         expected = 0
         found = 0
+        leak = [Double](repeating: -12, count: Self.bands)
+        echoBlocks = 0
     }
 
     // MARK: 2. and 3. what the filter leaves
