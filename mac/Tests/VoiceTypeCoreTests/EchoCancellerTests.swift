@@ -74,17 +74,36 @@ import Testing
         #expect(db(echo[theirs]) - db(out[theirs]) > 25)
     }
 
+    /// The others get loud and the speakers distort more than they did so far: that leftover is louder than
+    /// the usual one, but it rises and falls with them, so it is still not me.
+    @Test func suddenDistortionIsNotMe() {
+        let quiet = voice(24, seed: 1, on: 2.5, level: 0.05), loud = voice(24, seed: 1, on: 2.5, level: 0.8)
+        let others = quiet.indices.map { $0 < 12 * sampleRate ? quiet[$0] : loud[$0] }
+        let echo = room(others.map { 0.1 * tanh(10 * $0) })
+        let out = clean(echo, others: others)
+        let theirs = Int(12.1 * 16000)..<Int(14.4 * 16000)
+        #expect(db(echo[theirs]) - db(out[theirs]) > 25)
+    }
+
     /// Nobody else talking: the recording as it was. On headphones, both talking at once all the time
-    /// (the filter looks for an echo that isn't there): hardly touched.
+    /// (the filter looks for an echo that isn't there): hardly touched in the first seconds, then not at all
+    /// (`headphonesLeaveTheMicAlone`).
     @Test func nothingToTakeOutChangesNothing() {
         let me = voice(6, seed: 3, on: 2), silence = [Float](repeating: 0, count: me.count)
-        for (others, below) in [(silence, Float(60)), ([], 60), (voice(6, seed: 4), 15)] {
+        for (others, below) in [(silence, Float(60)), ([], 60), (voice(6, seed: 4), 10)] {
             let out = clean(me, others: others)
             #expect(out.count == me.count)
             let off = zip(out, me).map { $0 - $1 }
             #expect(db(me[...]) - db(off[...]) > below)
             #expect(abs(db(me[...]) - db(out[...])) < 1)
         }
+    }
+
+    /// On headphones, both talking all the time: after a few seconds the mic is left as it is.
+    @Test func headphonesLeaveTheMicAlone() {
+        let me = voice(12, seed: 3), out = clean(me, others: voice(12, seed: 4))
+        let late = 7 * sampleRate..<12 * sampleRate
+        #expect(db(me[late]) - db(zip(out, me).map { $0 - $1 }[late]) > 60)
     }
 
     /// The way from the speakers to the mic changes (the laptop is moved): learned again in a few seconds,

@@ -8,8 +8,12 @@ import Foundation
 // 1. a linear filter learns the way from the speakers to the mic (a partitioned-block
 //    frequency-domain Kalman filter: it needs no "who is talking" switch) and subtracts it;
 // 2. what is left while the others talk is muted, unless it is louder than the leftover echo has
-//    been, band by band: that is you, also when someone louder talks over you;
+//    been, band by band, and does not rise and fall with it: that is you, also when someone louder
+//    talks over you;
 // 3. what is left of the echo under your voice is turned down.
+//
+// On headphones there is no echo to take out: seen from how little the filter removes, and the mic is
+// then left as it is.
 //
 // Measured on a 19-minute Teams call on laptop speakers: words of the others under "Me" 91 → 8,
 // your own words 956 → 981. Of 180 words said over someone louder, 104 are kept (2 without any of
@@ -25,7 +29,7 @@ public final class EchoCanceller {
     public static let lead = 1024
     /// Blocks between a block going in and its cleaned audio coming out: whether you were talking is
     /// decided with a little of what follows.
-    public static let delay = half + minRun - 1 + hang + 1
+    public static let delay = around + minRun - 1 + hang + 1
 
     /// Filter length in blocks: 256 ms, 64 of them the lead.
     static let taps = 8
@@ -37,6 +41,14 @@ public final class EchoCanceller {
     /// The margin is averaged over this many blocks each side, must hold for `minRun`, and opens the
     /// mic `hang` blocks before and after.
     static let half = 4, minRun = 4, hang = 5
+    /// Leftovers of the others rise and fall with them, band by band; your voice doesn't. How alike the
+    /// two are (correlation of the band levels over `around` blocks each side, about half a second) tells
+    /// a loud leftover from you: 0.6 to 0.9 for leftovers, under 0.4 for speech, on three Teams calls.
+    static let around = 8
+    static let alike = 0.6
+    /// The filter usually takes at least this much (dB) out of the mic when the others come from the
+    /// speakers (about 20 on three calls). On headphones it finds nothing (about 0): the mic is left alone.
+    static let speakers = 3.0
     /// Echo quieter than this (dB of band power) is not heard: nothing to mute.
     static let echoFloor = -35.0
     static let suppression = 2.0, suppressionFloor = 0.1
@@ -50,6 +62,8 @@ public final class EchoCanceller {
     private var newest = 0
     private var noise = [Double](repeating: 1e-2, count: bins)
     private var oldReference = [Double](repeating: 0, count: n)
+    /// What the filter takes out while the others talk (dB): a running high quantile.
+    private var taken = 8.0
     /// Blocks the filter made worse lately, less those it didn't.
     private var worse = 0
 
@@ -69,6 +83,9 @@ public final class EchoCanceller {
     // Decisions wait for the blocks after them: rings, by block number.
     private static let ring = 32
     private var margin = [Double](repeating: 0, count: ring)
+    /// Band levels (dB) of the leftover and of the echo.
+    private var leftLevels = [[Double]](repeating: [Double](repeating: 0, count: bands), count: ring)
+    private var echoLevels = [[Double]](repeating: [Double](repeating: 0, count: bands), count: ring)
     private var hasEcho = [Bool](repeating: false, count: ring), voice = [Bool](repeating: false, count: ring)
     private var cleaned = [[Float]](repeating: [], count: ring)
     private var count = 0, run = 0
@@ -101,18 +118,22 @@ public final class EchoCanceller {
         // A filter that adds more than it takes away (the laptop was moved, the output changed) is worse
         // than none: the mic as it is, and when that goes on for half a second, learn afresh.
         let power = mic.reduce(0) { $0 + $1 * $1 }, left = error.reduce(0) { $0 + $1 * $1 }
-        if left > power { error = mic }
+        if left > power || taken < Self.speakers { error = mic }
         worse = left > 1.1 * power ? worse + 1 : max(0, worse - 1)
         if worse >= 16 { forget() }
         let t = count
         count += 1
         measure(error, echo, t)
-        // The mean over the blocks around it settles block `t - half`; a run of `minRun` is a voice.
-        let j = t - Self.half
+        if hasEcho[t % Self.ring] {
+            taken += 0.25 * (0.8 - (10 * log10((power + 1e-9) / (left + 1e-9)) < taken ? 1 : 0))
+            if taken < Self.speakers { hasEcho[t % Self.ring] = false }
+        }
+        // The blocks around it settle block `t - around`; a run of `minRun` is a voice.
+        let j = t - Self.around
         if j >= 0 {
             var sum = 0.0
-            for k in max(0, j - Self.half)...t { sum += margin[k % Self.ring] }
-            if sum / Double(2 * Self.half + 1) > Self.voiceMargin, hasEcho[j % Self.ring] {
+            for k in max(0, j - Self.half)...(j + Self.half) { sum += margin[k % Self.ring] }
+            if sum / Double(2 * Self.half + 1) > Self.voiceMargin, hasEcho[j % Self.ring], likeness(max(0, j - Self.around)...t) < Self.alike {
                 run += 1
                 if run >= Self.minRun { for k in (run == Self.minRun ? j - Self.minRun + 1 : j)...j { voice[k % Self.ring] = true } }
             } else {
@@ -121,6 +142,25 @@ public final class EchoCanceller {
         }
         let out = t - Self.delay
         return out >= 0 ? gated(out) : nil
+    }
+
+    /// How far the leftover follows the echo over these blocks: 1 = in step in every band, 0 = not at all.
+    private func likeness(_ blocks: ClosedRange<Int>) -> Double {
+        let n = Double(blocks.count)
+        var both = 0.0, left = 0.0, echo = 0.0
+        for b in 0..<Self.bands {
+            var l = 0.0, e = 0.0
+            for k in blocks { l += leftLevels[k % Self.ring][b]; e += echoLevels[k % Self.ring][b] }
+            l /= n
+            e /= n
+            for k in blocks {
+                let x = leftLevels[k % Self.ring][b] - l, y = echoLevels[k % Self.ring][b] - e
+                both += x * y
+                left += x * x
+                echo += y * y
+            }
+        }
+        return both / max((left * echo).squareRoot(), 1e-9)
     }
 
     // MARK: 1. the linear filter
@@ -203,10 +243,14 @@ public final class EchoCanceller {
         let pe = power(e), py = power(y)
         for b in 0..<Self.bands {
             let r = edges[b]..<max(edges[b + 1], edges[b] + 1), width = Double(r.count)
-            errorBands[b] = 0.5 * errorBands[b] + 0.5 * pe[r].reduce(0, +) / width
-            echoBands[b] = max(0.5 * echoBands[b] + 0.5 * py[r].reduce(0, +) / width, 0.6 * echoBands[b])
+            let left = pe[r].reduce(0, +) / width, heard = py[r].reduce(0, +) / width
+            leftLevels[slot][b] = 10 * log10(left + 1e-7)
+            echoLevels[slot][b] = 10 * log10(heard + 1e-7)
+            errorBands[b] = 0.5 * errorBands[b] + 0.5 * left
+            echoBands[b] = max(0.5 * echoBands[b] + 0.5 * heard, 0.6 * echoBands[b])
         }
         let echoing = 10 * log10(echoBands[2..<14].reduce(0, +) / 12 + 1e-10) > Self.echoFloor
+        let suppressing = echoing && taken >= Self.speakers
         if echoing { echoBlocks += 1 }
         var sum = 0.0
         for b in 0..<Self.bands {
@@ -224,7 +268,7 @@ public final class EchoCanceller {
         for k in 0..<bins {
             smoothError[k] = 0.5 * smoothError[k] + 0.5 * pe[k]
             smoothEcho[k] = max(0.5 * smoothEcho[k] + 0.5 * py[k], 0.6 * smoothEcho[k])
-            guard echoing else { continue }
+            guard suppressing else { continue }
             let (b, part) = between[k]
             let usual = pow(10, (part == 0 ? leak[b] : leak[b] + part * (leak[b + 1] - leak[b])) / 10)
             let gain = max(1 - Self.suppression * usual * smoothEcho[k] / (smoothError[k] + 1e-12), Self.suppressionFloor)

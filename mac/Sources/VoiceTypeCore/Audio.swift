@@ -305,7 +305,10 @@ public enum WhisperPrompt {
             // Read back from the Hinglish style (a few of its words in a row), or from the glossary.
             let said = normalize(text)
             // 7+ words: shorter lines of the style ("theek hai, phir call karte hain") are also said for real.
-            if said.split(separator: " ").count >= 7, normalize(hinglish).contains(said) { return true }
+            // Also when it trails off into something else ("Haan bhai, main bol raha tha ki ye issue kal tak ba ba").
+            let words = said.split(separator: " "), style = " " + normalize(hinglish) + " "
+            let most = max(7, Int((0.7 * Double(words.count)).rounded(.up)))
+            if words.count >= most, (0...(words.count - most)).contains(where: { style.contains(" " + words[$0..<($0 + most)].joined(separator: " ") + " ") }) { return true }
             prompt.removeSubrange(r)
         }
         let terms = prompt.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty }
